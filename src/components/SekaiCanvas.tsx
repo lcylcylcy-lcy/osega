@@ -74,7 +74,12 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
   onFinish,
   onExit,
 }) => {
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const orderedNotes = React.useMemo(
+    () => [...chart.notes].sort((a, b) => a.timeMs - b.timeMs),
+    [chart.notes]
+  );
   const [paused, setPaused] = useState(false);
   const [resumeCountdown, setResumeCountdown] = useState<number | null>(null);
   const [needsAudioUnlock, setNeedsAudioUnlock] = useState(false);
@@ -135,7 +140,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     topHalfW: 14,
   });
 
-  const maxPossibleScore = Math.max(10000, chart.notes.length * 1100);
+  const maxPossibleScore = Math.max(10000, orderedNotes.length * 1100);
 
   const statsRef = useRef({
     score: 0,
@@ -200,7 +205,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
   };
 
   const getInitialAudioStartMs = () => {
-    const firstNoteMs = chart.notes.length > 0 ? chart.notes[0].timeMs : 0;
+    const firstNoteMs = orderedNotes.length > 0 ? orderedNotes[0].timeMs : 0;
     if (chart.bgmOffsetMs > 3000 && firstNoteMs > 3500) {
       return Math.max(0, Math.min(chart.bgmOffsetMs - 1500, firstNoteMs - 2000));
     }
@@ -318,7 +323,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     clearResumeCountdown();
     stopAudio();
     const initialAudioMs = getInitialAudioStartMs();
-    const firstNoteMs = chart.notes.length > 0 ? chart.notes[0].timeMs : 0;
+    const firstNoteMs = orderedNotes.length > 0 ? orderedNotes[0].timeMs : 0;
     const startRawMs = Math.min(initialAudioMs, firstNoteMs) - 1500;
     statsRef.current = {
       score: 0,
@@ -589,8 +594,8 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
 
     // Independently consume any overlapping trace / slide_tick in the immediate window
     // so fast taps (<1 frame) or simultaneous tap+trace chords never eat traces/ticks.
-    for (let i = scanCursorRef.current; i < chart.notes.length; i++) {
-      const note = chart.notes[i];
+    for (let i = scanCursorRef.current; i < orderedNotes.length; i++) {
+      const note = orderedNotes[i];
       if (judgedNotesRef.current.has(note.id)) continue;
       const dt = note.timeMs - songMs;
       if (dt > 95) break;
@@ -609,8 +614,8 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       // For held pointers, slide_end_flicks, or flicks immediately following a hold (<=260ms after connector tail),
       // require dt <= 86ms (strictly inside PERFECT <= 92ms) so slight early swipes wait 1-2 frames via swipe buffer instead of scoring early GREAT.
       const flickCandidates: Array<{ note: SekaiNote; dt: number; laneDist: number }> = [];
-      for (let i = scanCursorRef.current; i < chart.notes.length; i++) {
-        const note = chart.notes[i];
+      for (let i = scanCursorRef.current; i < orderedNotes.length; i++) {
+        const note = orderedNotes[i];
         if (judgedNotesRef.current.has(note.id)) continue;
         const dt = note.timeMs - songMs;
         if (dt > windowMax) break;
@@ -657,56 +662,50 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     }
 
     // For discrete taps/downs: evaluate each note independently.
-    // Prioritize: (1) non-release over slide_end, (2) direct hitbox over edge forgiveness,
-    // (3) EARLIEST unjudged note in time for streams/jacks (>22ms apart) so later notes never steal earlier ones,
-    // (4) closest lane distance for simultaneous chords (<=22ms apart).
+    // Prioritize: (1) EARLIEST unjudged note in time for streams/jacks (>24ms apart) so later notes NEVER steal earlier ones,
+    // (2) direct hitbox over edge forgiveness, and (3) closest lane distance for simultaneous chords (<=24ms apart).
+    // Never let pointerdown prematurely consume slide_end releases or stray >130ms early taps eat upcoming notes as BAD.
     interface TapCandidate {
       note: SekaiNote;
       dt: number;
       laneDist: number;
       inDirectBody: boolean;
-      isRelease: boolean;
     }
     let best: TapCandidate | null = null;
 
-    for (let i = scanCursorRef.current; i < chart.notes.length; i++) {
-      const note = chart.notes[i];
+    for (let i = scanCursorRef.current; i < orderedNotes.length; i++) {
+      const note = orderedNotes[i];
       if (judgedNotesRef.current.has(note.id)) continue;
       const dt = note.timeMs - songMs;
       if (dt > windowMax) break;
-      if (dt < -160) continue;
+      if (dt < -168) continue;
       if (note.kind === 'damage') continue;
       if (note.kind.includes('flick')) continue;
       if (note.kind.includes('tick') || note.kind.includes('trace')) continue;
+      if (note.kind === 'slide_end' || note.kind === 'critical_slide_end') continue;
 
       const isSlideHead = note.kind === 'slide_start' || note.kind === 'critical_slide_start';
-      if (!isSlideHead && dt > 158) continue;
+      const maxEarly = isSlideHead ? 145 : 130;
+      if (dt > maxEarly) continue;
 
       const nLane = getNoteLane(note);
-      const halfW = note.size + (isSlideHead ? 1.35 : 1.15);
+      const halfW = note.size + (isSlideHead ? 1.4 : 1.2);
       if (laneMax < nLane - halfW || laneMin > nLane + halfW) continue;
 
       const laneDist = Math.abs(tapCenter - nLane);
       const inDirectBody =
-        laneMax >= nLane - (note.size + 0.4) && laneMin <= nLane + (note.size + 0.4);
-      const isRelease = note.kind === 'slide_end' || note.kind === 'critical_slide_end';
-      const cand: TapCandidate = { note, dt, laneDist, inDirectBody, isRelease };
+        laneMax >= nLane - (note.size + 0.45) && laneMin <= nLane + (note.size + 0.45);
+      const cand: TapCandidate = { note, dt, laneDist, inDirectBody };
 
       if (!best) {
         best = cand;
         continue;
       }
-      if (cand.isRelease !== best.isRelease) {
-        if (!cand.isRelease) best = cand;
-        continue;
-      }
-      if (cand.inDirectBody !== best.inDirectBody) {
-        if (cand.inDirectBody) best = cand;
-        continue;
-      }
       const timeGap = cand.note.timeMs - best.note.timeMs;
-      if (Math.abs(timeGap) > 22) {
+      if (Math.abs(timeGap) > 24) {
         if (timeGap < 0) best = cand;
+      } else if (cand.inDirectBody !== best.inDirectBody) {
+        if (cand.inDirectBody) best = cand;
       } else if (
         cand.laneDist < best.laneDist - 0.05 ||
         (Math.abs(cand.laneDist - best.laneDist) <= 0.05 &&
@@ -719,8 +718,8 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     if (best) {
       const absDt = Math.abs(best.dt);
       let label: JudgementLabel = 'BAD';
-      if (absDt <= 60) label = 'PERFECT';
-      else if (absDt <= 102) label = 'GREAT';
+      if (absDt <= 64) label = 'PERFECT';
+      else if (absDt <= 104) label = 'GREAT';
       else if (absDt <= 138) label = 'GOOD';
       applyJudgement(best.note, label, songMs, best.dt);
       hit = true;
@@ -739,8 +738,8 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     if (mods.autoPlay || pausedRef.current) return;
     const heldMin = ptr ? Math.min(laneMin, ptr.heldLaneMin) : laneMin;
     const heldMax = ptr ? Math.max(laneMax, ptr.heldLaneMax) : laneMax;
-    for (let i = scanCursorRef.current; i < chart.notes.length; i++) {
-      const note = chart.notes[i];
+    for (let i = scanCursorRef.current; i < orderedNotes.length; i++) {
+      const note = orderedNotes[i];
       if (judgedNotesRef.current.has(note.id)) continue;
       const dt = note.timeMs - songMs;
       if (dt > 110) break;
@@ -776,8 +775,8 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     let bestDt = 0;
     let bestScore = Infinity;
 
-    for (let i = scanCursorRef.current; i < chart.notes.length; i++) {
-      const note = chart.notes[i];
+    for (let i = scanCursorRef.current; i < orderedNotes.length; i++) {
+      const note = orderedNotes[i];
       if (judgedNotesRef.current.has(note.id)) continue;
       const dt = note.timeMs - songMs;
       if (dt > windowEarly) break;
@@ -933,9 +932,9 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
 
       // Advance scan cursor O(visible)
       while (
-        scanCursorRef.current < chart.notes.length &&
-        (judgedNotesRef.current.has(chart.notes[scanCursorRef.current].id) ||
-          chart.notes[scanCursorRef.current].timeMs < songMs - 220)
+        scanCursorRef.current < orderedNotes.length &&
+        (judgedNotesRef.current.has(orderedNotes[scanCursorRef.current].id) ||
+          orderedNotes[scanCursorRef.current].timeMs < songMs - 220)
       ) {
         scanCursorRef.current++;
       }
@@ -978,8 +977,8 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
           }
         }
 
-        for (let i = scanCursorRef.current; i < chart.notes.length; i++) {
-          const note = chart.notes[i];
+        for (let i = scanCursorRef.current; i < orderedNotes.length; i++) {
+          const note = orderedNotes[i];
           if (note.timeMs > songMs + 160) break;
           if (judgedNotesRef.current.has(note.id)) continue;
 
@@ -1828,8 +1827,8 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
 
       // === 6. NOTES (Authentic thick white-core beveled bars + recessed end ticks + 3D flick chevrons!) ===
       const visibleNotes: SekaiNote[] = [];
-      for (let i = scanCursorRef.current; i < chart.notes.length; i++) {
-        const n = chart.notes[i];
+      for (let i = scanCursorRef.current; i < orderedNotes.length; i++) {
+        const n = orderedNotes[i];
         if (judgedNotesRef.current.has(n.id)) continue;
         const dt = n.timeMs - songMs;
         if (dt > approachMs) break;
@@ -2262,13 +2261,11 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     let tapHalfW = Math.max(1, geom.bottomHalfW);
     if (clientY !== undefined) {
       const relY = clientY - rect.top;
-      if (relY > geom.judgeY) {
-        const depthAtTap = Math.min(
-          1.28,
-          (relY - geom.topY) / Math.max(1, geom.judgeY - geom.topY)
-        );
-        tapHalfW = Math.max(1, geom.topHalfW + (geom.bottomHalfW - geom.topHalfW) * depthAtTap);
-      }
+      const depthAtTap = Math.max(
+        0.82,
+        Math.min(1.22, (relY - geom.topY) / Math.max(1, geom.judgeY - geom.topY))
+      );
+      tapHalfW = Math.max(1, geom.topHalfW + (geom.bottomHalfW - geom.topHalfW) * depthAtTap);
     }
     const relX = clientX - rect.left - geom.cx;
     return Math.max(-6, Math.min(6, (relX / tapHalfW) * 6));
@@ -2297,10 +2294,15 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
     if (!audioScheduledRef.current && !pausedRef.current) {
       handleUnlockAudio();
     }
     const lane = clientToLane(e.clientX, e.clientY);
+    const fingerMin = Math.max(-6, lane - 0.35);
+    const fingerMax = Math.min(6, lane + 0.35);
     const now = performance.now();
     const songMs = currentSongMs();
     pointersRef.current.set(e.pointerId, {
@@ -2325,8 +2327,8 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       recentSwipeTimeMs: -99999,
       samples: [{ x: e.clientX, y: e.clientY, t: now }],
     });
-    frameTouchSnapshotsRef.current.push({ laneMin: lane, laneMax: lane, timeMs: songMs });
-    const res = checkTouchHits(lane, lane, false, songMs, false);
+    frameTouchSnapshotsRef.current.push({ laneMin: fingerMin, laneMax: fingerMax, timeMs: songMs });
+    const res = checkTouchHits(fingerMin, fingerMax, false, songMs, false);
     if (!res.hit && !pausedRef.current && !modsRef.current.autoPlay) {
       rhythmAudio.playEmptyTap('sekai');
     }
@@ -2392,9 +2394,9 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       ? dyWin <= -14 ||
         (Math.abs(dyWin) >= 9 && distWin >= 22 && velWin >= 0.36) ||
         (distWin >= 30 && velWin >= 0.50)
-      : dyWin <= -12 ||
-        (distWin >= 15 && velWin >= 0.22) ||
-        (speed >= 0.40 && stepDist >= 5.5 && distWin >= 9);
+      : dyWin <= -9 ||
+        (distWin >= 12 && velWin >= 0.20) ||
+        (speed >= 0.36 && stepDist >= 5 && distWin >= 8);
 
     if (isSwipe) {
       ptr.recentSwipeTimeMs = songMs;
@@ -2450,9 +2452,10 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       const didSwipeOnLift =
         songMs - ptr.lastFlickHitMs >= 16 &&
         (songMs - ptr.recentSwipeTimeMs <= 115 ||
+          (heldMs < 130 && dyWin <= -9) ||
           dyWin <= -12 ||
-          (distWin >= 15 && velWin >= 0.25) ||
-          (stepDist >= 6 && dtMove <= 35));
+          (distWin >= 12 && velWin >= 0.22) ||
+          (stepDist >= 5 && dtMove <= 35));
 
       let hitAnyFlick = false;
       if (didSwipeOnLift) {
@@ -2483,17 +2486,39 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     }
   };
 
-  // Prevent browser native touch gesture interference (zoom/scroll/delay) on mobile multi-touch
+  // Prevent browser native touch gesture interference, iOS 3-finger Undo ("還原") HUD, zoom/scroll/callout
   // and ensure pointerup outside canvas cleanly releases held lanes & triggers off-edge flicks.
   useEffect(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    const root = rootRef.current;
     const canvas = canvasRef.current;
     const preventTouch = (ev: TouchEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest('button, input, a, [data-allow-touch]')) return;
       if (ev.cancelable) ev.preventDefault();
     };
+    const preventGesture = (ev: Event) => {
+      if (ev.cancelable) ev.preventDefault();
+    };
+    if (root) {
+      root.addEventListener('touchstart', preventTouch, { passive: false });
+      root.addEventListener('touchmove', preventTouch, { passive: false });
+      root.addEventListener('touchend', preventTouch, { passive: false });
+      root.addEventListener('touchcancel', preventTouch, { passive: false });
+      root.addEventListener('selectstart', preventGesture);
+      root.addEventListener('contextmenu', preventGesture);
+    }
     if (canvas) {
       canvas.addEventListener('touchstart', preventTouch, { passive: false });
       canvas.addEventListener('touchmove', preventTouch, { passive: false });
+      canvas.addEventListener('touchend', preventTouch, { passive: false });
+      canvas.addEventListener('touchcancel', preventTouch, { passive: false });
     }
+    window.addEventListener('gesturestart', preventGesture, { passive: false });
+    window.addEventListener('gesturechange', preventGesture, { passive: false });
+    window.addEventListener('gestureend', preventGesture, { passive: false });
     const onWindowPointerEnd = (ev: PointerEvent) => {
       const ptr = pointersRef.current.get(ev.pointerId);
       if (!ptr || ptr.isKey) return;
@@ -2513,9 +2538,10 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       const didSwipeOnLift =
         songMs - ptr.lastFlickHitMs >= 16 &&
         (songMs - ptr.recentSwipeTimeMs <= 115 ||
+          (heldMs < 130 && dyWin <= -9) ||
           dyWin <= -12 ||
-          (distWin >= 15 && velWin >= 0.25) ||
-          (stepDist >= 6 && dtMove <= 35));
+          (distWin >= 12 && velWin >= 0.22) ||
+          (stepDist >= 5 && dtMove <= 35));
 
       let hitAnyFlick = false;
       if (didSwipeOnLift) {
@@ -2547,14 +2573,27 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     window.addEventListener('pointerup', onWindowPointerEnd);
     window.addEventListener('pointercancel', onWindowPointerEnd);
     return () => {
+      if (root) {
+        root.removeEventListener('touchstart', preventTouch);
+        root.removeEventListener('touchmove', preventTouch);
+        root.removeEventListener('touchend', preventTouch);
+        root.removeEventListener('touchcancel', preventTouch);
+        root.removeEventListener('selectstart', preventGesture);
+        root.removeEventListener('contextmenu', preventGesture);
+      }
       if (canvas) {
         canvas.removeEventListener('touchstart', preventTouch);
         canvas.removeEventListener('touchmove', preventTouch);
+        canvas.removeEventListener('touchend', preventTouch);
+        canvas.removeEventListener('touchcancel', preventTouch);
       }
+      window.removeEventListener('gesturestart', preventGesture);
+      window.removeEventListener('gesturechange', preventGesture);
+      window.removeEventListener('gestureend', preventGesture);
       window.removeEventListener('pointerup', onWindowPointerEnd);
       window.removeEventListener('pointercancel', onWindowPointerEnd);
     };
-  }, [chart, mods.mirror, mods.autoPlay]);
+  }, [orderedNotes, chart, mods.mirror, mods.autoPlay]);
 
   useEffect(() => {
     const keyConfigs: Record<string, { id: number; lane: number }> = {
@@ -2645,6 +2684,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
 
   return (
     <div
+      ref={rootRef}
       className="fixed-app-screen z-50 flex flex-col select-none touch-canvas"
       style={{ backgroundColor: uiTheme.bgBase }}
     >

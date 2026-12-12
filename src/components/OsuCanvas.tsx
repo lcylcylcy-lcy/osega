@@ -66,6 +66,7 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
   onFinish,
   onExit,
 }) => {
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [paused, setPaused] = useState(false);
   const [resumeCountdown, setResumeCountdown] = useState<number | null>(null);
@@ -395,11 +396,11 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
       if (state?.judged || state?.hitTime !== undefined) continue;
       if (obj.type === 'spinner') continue;
 
-      if (obj.time - currentSongMs > hitWindow50 + 25) break;
+      if (obj.time - currentSongMs > hitWindow50) break;
       const dt = Math.abs(currentSongMs - obj.time);
       const d2 = distSq(osuX, osuY, obj.x, obj.y);
 
-      if (dt <= hitWindow50 + 25 && d2 <= radius * radius) {
+      if (dt <= hitWindow50 && d2 <= radius * radius) {
         if (!targetObj) {
           targetObj = obj;
           bestDt = dt;
@@ -1342,24 +1343,59 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
   };
 
   useEffect(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    const root = rootRef.current;
     const canvas = canvasRef.current;
     const preventTouch = (ev: TouchEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest('button, input, a, [data-allow-touch]')) return;
       if (ev.cancelable) ev.preventDefault();
     };
+    const preventGesture = (ev: Event) => {
+      if (ev.cancelable) ev.preventDefault();
+    };
+    if (root) {
+      root.addEventListener('touchstart', preventTouch, { passive: false });
+      root.addEventListener('touchmove', preventTouch, { passive: false });
+      root.addEventListener('touchend', preventTouch, { passive: false });
+      root.addEventListener('touchcancel', preventTouch, { passive: false });
+      root.addEventListener('selectstart', preventGesture);
+      root.addEventListener('contextmenu', preventGesture);
+    }
     if (canvas) {
       canvas.addEventListener('touchstart', preventTouch, { passive: false });
       canvas.addEventListener('touchmove', preventTouch, { passive: false });
+      canvas.addEventListener('touchend', preventTouch, { passive: false });
+      canvas.addEventListener('touchcancel', preventTouch, { passive: false });
     }
+    window.addEventListener('gesturestart', preventGesture, { passive: false });
+    window.addEventListener('gesturechange', preventGesture, { passive: false });
+    window.addEventListener('gestureend', preventGesture, { passive: false });
     const onWindowPointerEnd = (ev: PointerEvent) => {
       pointersRef.current.delete(ev.pointerId);
     };
     window.addEventListener('pointerup', onWindowPointerEnd);
     window.addEventListener('pointercancel', onWindowPointerEnd);
     return () => {
+      if (root) {
+        root.removeEventListener('touchstart', preventTouch);
+        root.removeEventListener('touchmove', preventTouch);
+        root.removeEventListener('touchend', preventTouch);
+        root.removeEventListener('touchcancel', preventTouch);
+        root.removeEventListener('selectstart', preventGesture);
+        root.removeEventListener('contextmenu', preventGesture);
+      }
       if (canvas) {
         canvas.removeEventListener('touchstart', preventTouch);
         canvas.removeEventListener('touchmove', preventTouch);
+        canvas.removeEventListener('touchend', preventTouch);
+        canvas.removeEventListener('touchcancel', preventTouch);
       }
+      window.removeEventListener('gesturestart', preventGesture);
+      window.removeEventListener('gesturechange', preventGesture);
+      window.removeEventListener('gestureend', preventGesture);
       window.removeEventListener('pointerup', onWindowPointerEnd);
       window.removeEventListener('pointercancel', onWindowPointerEnd);
     };
@@ -1369,6 +1405,7 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
 
   return (
     <div
+      ref={rootRef}
       className="fixed-app-screen z-50 flex flex-col select-none touch-canvas"
       style={{ backgroundColor: osuUiTheme.bgBase }}
     >
