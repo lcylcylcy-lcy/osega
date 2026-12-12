@@ -2058,6 +2058,23 @@ function BeatStageApp() {
     return idx >= 0 ? idx : 0;
   }, [engine, osuGroups, selectedOsuGroup, selectedOsuSet, sonolusGroups, selectedSonolusGroup]);
 
+  const localSongGroups = React.useMemo(() => {
+    const map = new Map<string, LocalChartRecord[]>();
+    for (const rec of localCharts) {
+      const arr = map.get(rec.songKey) || [];
+      arr.push(rec);
+      map.set(rec.songKey, arr);
+    }
+    return Array.from(map.entries()).map(([songKey, diffs]) => {
+      const sorted = [...diffs].sort((a, b) => a.rating - b.rating);
+      return {
+        songKey,
+        primary: sorted[0],
+        diffs: sorted,
+      };
+    });
+  }, [localCharts]);
+
   // 1. Active Gameplay Canvas
   if (activeSession?.kind === 'osu') {
     return (
@@ -2368,23 +2385,6 @@ function BeatStageApp() {
       setLocalBusyKey(null);
     }
   };
-
-  const localSongGroups = React.useMemo(() => {
-    const map = new Map<string, LocalChartRecord[]>();
-    for (const rec of localCharts) {
-      const arr = map.get(rec.songKey) || [];
-      arr.push(rec);
-      map.set(rec.songKey, arr);
-    }
-    return Array.from(map.entries()).map(([songKey, diffs]) => {
-      const sorted = [...diffs].sort((a, b) => a.rating - b.rating);
-      return {
-        songKey,
-        primary: sorted[0],
-        diffs: sorted,
-      };
-    });
-  }, [localCharts]);
 
   // 2. Active Play-to-Chart Editor
   if (editorSession) {
