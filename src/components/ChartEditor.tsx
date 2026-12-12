@@ -12,6 +12,7 @@ import {
   Sparkles,
   Wand2,
   Download,
+  BookmarkPlus,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
@@ -48,6 +49,17 @@ interface ChartEditorProps {
     difficulty: string
   ) => void;
   onPlayTestOsu: (beatmap: ParsedOsuBeatmap) => void;
+  onSaveLocalChart?: (payload: {
+    engine: LibraryEngine;
+    title: string;
+    artist: string;
+    difficultyLabel: string;
+    rating: number;
+    bpm: number;
+    durationMs: number;
+    notes: CompactChartNote[];
+    connectors: CompactChartConnector[];
+  }) => Promise<void> | void;
   onPublished: () => void;
   onExit: () => void;
 }
@@ -65,6 +77,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   user,
   onPlayTestSekai,
   onPlayTestOsu,
+  onSaveLocalChart,
   onPublished,
   onExit,
 }) => {
@@ -236,10 +249,10 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
       const h = rect.height;
       const isLandscape = w > h * 1.15;
       const cx = w / 2;
-      const topY = isLandscape ? h * 0.028 : h * 0.035;
+      const topY = isLandscape ? 0 : h * 0.015;
       const judgeY = isLandscape ? h * 0.67 : h * 0.72;
       const bottomHalfW = isLandscape ? Math.min(w * 0.42, h * 0.70) : Math.min(w * 0.465, h * 0.66);
-      const topHalfW = bottomHalfW * 0.125;
+      const topHalfW = bottomHalfW * 0.06;
       const relY = e.clientY - rect.top;
       const tapHalfW =
         relY > judgeY
@@ -374,10 +387,10 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     const h = rect.height;
     const isLandscape = w > h * 1.15;
     const cx = w / 2;
-    const topY = isLandscape ? h * 0.028 : h * 0.035;
+    const topY = isLandscape ? 0 : h * 0.015;
     const judgeY = isLandscape ? h * 0.67 : h * 0.72;
     const bottomHalfW = isLandscape ? Math.min(w * 0.42, h * 0.70) : Math.min(w * 0.465, h * 0.66);
-    const topHalfW = bottomHalfW * 0.125;
+    const topHalfW = bottomHalfW * 0.06;
     const relY = e.clientY - rect.top;
     const tapHalfW =
       relY > judgeY
@@ -481,12 +494,12 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
       if (engine === 'sekai') {
         const isLandscape = w > h * 1.15;
         const cx = w / 2;
-        const topY = isLandscape ? h * 0.028 : h * 0.035;
+        const topY = isLandscape ? 0 : h * 0.015;
         const judgeY = isLandscape ? h * 0.67 : h * 0.72;
         const bottomHalfW = isLandscape
           ? Math.min(w * 0.42, h * 0.70)
           : Math.min(w * 0.465, h * 0.66);
-        const topHalfW = bottomHalfW * 0.125;
+        const topHalfW = bottomHalfW * 0.06;
 
         const proj = (laneVal: number, progress: number) => {
           const p = Math.max(-0.2, Math.min(1.42, progress));
@@ -676,18 +689,38 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           const pC = proj(n.lane, prog);
           const nw = Math.max(12, pR.x - pL.x);
           const nh = Math.max(5.5 * dpr, sekaiBarThickness * (0.2 + 0.8 * pC.depth));
-          ctx.fillStyle =
-            n.kind === 'critical_tap'
-              ? skin.sekai.critFill
-              : n.kind === 'flick'
-                ? skin.sekai.flickFill
+          const isTick = n.kind === 'slide_tick' || n.kind === 'critical_slide_tick';
+          const isTrace = n.kind === 'trace' || n.kind === 'critical_trace';
+          const isCrit = n.kind.startsWith('critical_');
+          if (isTick) {
+            const rad = Math.max(6 * dpr, nh * 0.55);
+            ctx.fillStyle = isCrit ? skin.sekai.critFill : skin.sekai.slideFill;
+            ctx.beginPath();
+            ctx.moveTo(pC.x, pC.y - rad);
+            ctx.lineTo(pC.x + rad, pC.y);
+            ctx.lineTo(pC.x, pC.y + rad);
+            ctx.lineTo(pC.x - rad, pC.y);
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = Math.max(1.5, dpr);
+            ctx.stroke();
+            continue;
+          }
+          ctx.fillStyle = isCrit
+            ? skin.sekai.critFill
+            : n.kind.includes('flick')
+              ? skin.sekai.flickFill
+              : isTrace
+                ? 'rgba(56, 189, 248, 0.88)'
                 : n.kind.includes('slide')
                   ? skin.sekai.slideFill
                   : skin.sekai.tapFill;
-          ctx.fillRect(pL.x + 1, pC.y - nh / 2, nw - 2, nh);
+          const drawH = isTrace ? nh * 0.48 : nh;
+          ctx.fillRect(pL.x + 1, pC.y - drawH / 2, nw - 2, drawH);
           ctx.strokeStyle = '#FFFFFF';
-          ctx.lineWidth = Math.max(1.8, nh * 0.14);
-          ctx.strokeRect(pL.x + 1, pC.y - nh / 2, nw - 2, nh);
+          ctx.lineWidth = Math.max(1.8, drawH * 0.14);
+          ctx.strokeRect(pL.x + 1, pC.y - drawH / 2, nw - 2, drawH);
         }
       } else {
         // osu! Editor preview stage
@@ -750,8 +783,14 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           lane: n.lane,
           size: n.size,
           kind: n.kind,
-          critical: n.kind === 'critical_tap' || n.kind === 'critical_flick',
+          critical: n.kind.startsWith('critical_'),
           flickDirection: n.flickDirection ?? 0,
+          isHead: n.kind === 'slide_start' || n.kind === 'critical_slide_start',
+          isTail:
+            n.kind === 'slide_end' ||
+            n.kind === 'critical_slide_end' ||
+            n.kind === 'slide_end_flick' ||
+            n.kind === 'critical_slide_end_flick',
         })),
         connectors: connectors.map((c) => ({
           ...c,
@@ -943,6 +982,30 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
             <Gamepad2 className="w-3.5 h-3.5" />
             試玩
           </button>
+          {onSaveLocalChart && (
+            <button
+              type="button"
+              disabled={notes.length === 0}
+              onClick={() => {
+                stopAudio();
+                void onSaveLocalChart({
+                  engine,
+                  title: title.trim() || song.title,
+                  artist: artist.trim() || song.artist,
+                  difficultyLabel: diffLabel.trim() || 'CUSTOM',
+                  rating,
+                  bpm,
+                  durationMs,
+                  notes,
+                  connectors,
+                });
+              }}
+              className="h-9 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1 whitespace-nowrap"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">存至本機</span>
+            </button>
+          )}
           {song.isLocalAudio ? (
             <button
               type="button"

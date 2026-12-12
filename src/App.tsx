@@ -32,6 +32,8 @@ import {
   ArrowUpDown,
   Star,
   Copy,
+  FolderOpen,
+  Wand2,
 } from 'lucide-react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import type {
@@ -42,6 +44,7 @@ import type {
   EditorSongSource,
   GameMods,
   LibraryEngine,
+  LocalChartRecord,
   OsuBeatmapSet,
   OsuSongGroup,
   OsuUnpackedDiff,
@@ -54,6 +57,20 @@ import type {
   SonolusSongGroup,
   SonolusVocalOption,
 } from './types/rhythm';
+import {
+  analyzeAudioAndGenerateChart,
+  type AutoChartDifficulty,
+} from './utils/autoChartGenerator';
+import {
+  deleteLocalChartRecord,
+  deleteLocalSongGroup,
+  encodeAudioBufferToWavBuffer,
+  listLocalChartRecords,
+  loadLocalAudioBlob,
+  saveLocalAudioBlob,
+  saveLocalChartRecord,
+  saveLocalChartRecords,
+} from './utils/localChartsDb';
 import { parseOsuBeatmap } from './utils/osuParser';
 import { parseSonolusLevelData, parseSusChart } from './utils/sonolusParser';
 import { rhythmAudio } from './utils/soundFx';
@@ -371,7 +388,7 @@ type ActiveSession =
       returnToEditor?: boolean;
     };
 
-type MainTab = 'library' | 'community' | 'history' | 'settings';
+type MainTab = 'library' | 'local' | 'community' | 'history' | 'settings';
 
 export default function App() {
   return (
@@ -435,6 +452,29 @@ function BeatStageApp() {
   const [selectedVocalIdx, setSelectedVocalIdx] = useState(0);
   const [selectedSonolusDiffIdx, setSelectedSonolusDiffIdx] = useState(0);
 
+  // Local imported & user-created charts category (IndexedDB)
+  const [localCharts, setLocalCharts] = useState<LocalChartRecord[]>([]);
+  const [selectedLocalDiffBySong, setSelectedLocalDiffBySong] = useState<Record<string, string>>({});
+  const [localNotice, setLocalNotice] = useState<string>('');
+  const [localBusyKey, setLocalBusyKey] = useState<string | null>(null);
+
+  // Untitled auto-generated difficulty versions per song group
+  const [untitledAutoLevelsMap, setUntitledAutoLevelsMap] = useState<
+    Record<string, SonolusLevelItem[]>
+  >({});
+  const [generatingUntitledKey, setGeneratingUntitledKey] = useState<string | null>(null);
+  const untitledGeneratedChartsRef = useRef<
+    Map<
+      string,
+      {
+        sekaiChart: ParsedSekaiChart;
+        notes: CompactChartNote[];
+        connectors: CompactChartConnector[];
+        bpm: number;
+      }
+    >
+  >(new Map());
+
   const osuGroups = React.useMemo(() => groupOsuSets(osuItems), [osuItems]);
   const selectedOsuGroup = React.useMemo(() => {
     if (!selectedOsuGroupKey) {
@@ -451,8 +491,15 @@ function BeatStageApp() {
   const activeSonolusLevels: SonolusLevelItem[] = React.useMemo(() => {
     if (!selectedSonolusGroup) return [];
     const variant = selectedSonolusGroup.variants?.[selectedSonolusVariantIdx];
-    return variant ? variant.levels : selectedSonolusGroup.levels;
-  }, [selectedSonolusGroup, selectedSonolusVariantIdx]);
+    const baseLevels = variant ? variant.levels : selectedSonolusGroup.levels;
+    if (selectedSonolusGroup.server === 'untitled') {
+      const autoLevels = untitledAutoLevelsMap[selectedSonolusGroup.groupKey] || [];
+      if (autoLevels.length > 0) {
+        return [...baseLevels, ...autoLevels];
+      }
+    }
+    return baseLevels;
+  }, [selectedSonolusGroup, selectedSonolusVariantIdx, untitledAutoLevelsMap]);
 
   const activeSonolusVocals: SonolusVocalOption[] = React.useMemo(() => {
     if (!selectedSonolusGroup) return [];
@@ -637,7 +684,13 @@ function BeatStageApp() {
     }
   };
 
+  const refreshLocalCharts = async () => {
+    const list = await listLocalChartRecords();
+    setLocalCharts(list);
+  };
+
   useEffect(() => {
+    void refreshLocalCharts();
     void loadCommunitySkins();
   }, []);
 
@@ -1324,6 +1377,84 @@ function BeatStageApp() {
     }
   };
 
+  const fetchAudioBufferFromUrl = async (rawAudioUrl: string): Promise<AudioBuffer> => {
+    const hasCustomBackend = Boolean(customApiBase || ENV_API_BASE);
+    const isDirectSekaiBgm = rawAudioUrl.includes('storage.sekai.best');
+    const bgmFetchUrl =
+      (isStaticHost && !hasCustomBackend) || isDirectSekaiBgm
+        ? rawAudioUrl
+        : apiUrl(`/api/proxy?url=${encodeURIComponent(rawAudioUrl)}`);
+    let audioRes = await fetch(bgmFetchUrl, { referrerPolicy: 'no-referrer', cache: 'no-store' });
+    if (!audioRes.ok && bgmFetchUrl !== rawAudioUrl) {
+      audioRes = await fetch(rawAudioUrl, { referrerPolicy: 'no-referrer', cache: 'no-store' });
+    }
+    if (!audioRes.ok) throw new Error(`無法載入歌曲音訊（HTTP ${audioRes.status}）`);
+    return rhythmAudio.decodeAudio(await audioRes.arrayBuffer());
+  };
+
+  const generateUntitledDifficulties = async (group: SonolusSongGroup) => {
+    const bgmUrl =
+      selectedVocal?.bgmUrl ||
+      group.bgmUrl ||
+      group.levels[0]?.bgmUrl ||
+      '';
+    if (!bgmUrl) {
+      setLaunchError('此 Untitled 曲目沒有音訊來源可分析');
+      return;
+    }
+    try {
+      setGeneratingUntitledKey(group.groupKey);
+      setLaunchError('');
+      const audioBuffer = await fetchAudioBufferFromUrl(bgmUrl);
+      const diffs: AutoChartDifficulty[] = ['easy', 'normal', 'hard', 'expert'];
+      const generatedLevels: SonolusLevelItem[] = [];
+      const baseLevelCount = (
+        group.variants?.[selectedSonolusVariantIdx]?.levels || group.levels
+      ).length;
+
+      for (const d of diffs) {
+        const res = analyzeAudioAndGenerateChart(audioBuffer, {
+          engine: 'sekai',
+          difficulty: d,
+          title: group.title,
+          artist: group.artists,
+          coverUrl: group.coverUrl,
+          skinId: mods.skinId,
+        });
+        const levelName = `untitled_auto::${group.groupKey}::${d}`;
+        untitledGeneratedChartsRef.current.set(levelName, {
+          sekaiChart: res.sekaiChart,
+          notes: res.notes,
+          connectors: res.connectors,
+          bpm: res.bpm,
+        });
+        generatedLevels.push({
+          name: levelName,
+          server: 'untitled',
+          title: group.title,
+          artists: group.artists,
+          author: 'AI 自動生成',
+          rating: res.rating,
+          difficultyTag: d.toUpperCase(),
+          coverUrl: group.coverUrl,
+          bgmUrl,
+          dataUrl: '',
+          engineName: 'sekai',
+        });
+      }
+
+      setUntitledAutoLevelsMap((prev) => ({
+        ...prev,
+        [group.groupKey]: generatedLevels,
+      }));
+      setSelectedSonolusDiffIdx(baseLevelCount);
+    } catch (err) {
+      setLaunchError(getErrMsg(err, '自動生成多難度失敗（可能是該外部音源跨網域限制）'));
+    } finally {
+      setGeneratingUntitledKey(null);
+    }
+  };
+
   const startSonolusPlay = async () => {
     if (!selectedSonolus) return;
     try {
@@ -1331,6 +1462,27 @@ function BeatStageApp() {
       rhythmAudio.ensureContext();
       setLaunching(true);
       setLaunchError('');
+
+      const autoGenerated = untitledGeneratedChartsRef.current.get(selectedSonolus.name);
+      if (autoGenerated) {
+        const audioBuffer = await fetchAudioBufferFromUrl(selectedSonolus.bgmUrl);
+        launchPlaySession({
+          kind: 'sekai',
+          chart: autoGenerated.sekaiChart,
+          audioBuffer,
+          title: selectedSonolus.title,
+          artist: selectedSonolus.artists,
+          difficulty: `${selectedSonolus.difficultyTag} (自動) Lv.${selectedSonolus.rating}`,
+          coverUrl: selectedSonolus.coverUrl,
+          songKey: `sekai:level:${selectedSonolus.name}`,
+          difficultyKey: makeSekaiDiffKey(
+            undefined,
+            selectedSonolus.title,
+            selectedSonolus.difficultyTag
+          ),
+        });
+        return;
+      }
 
       const hasCustomBackend = Boolean(customApiBase || ENV_API_BASE);
       const isDirectSus = selectedSonolus.dataUrl.endsWith('.txt');
@@ -1370,7 +1522,7 @@ function BeatStageApp() {
         audioRes = bgmRes;
       } else if (isStaticHost && !hasCustomBackend) {
         throw new Error(
-          '此 Untitled 社群譜面檔案因第三方 CDN 跨網域限制（CORS），需先於「皮膚與設定」填入後端網址才可載入（建議直接使用「Sekai.best 官方譜面庫」或「osu! 網路曲庫」）'
+          '此 Untitled 社群譜面檔案因第三方 CDN 跨網域限制（CORS），可點上方「AI 自動 4 難度」直接用音軌生成可遊玩譜面，或於設定填入代理網址'
         );
       } else {
         try {
@@ -1389,7 +1541,7 @@ function BeatStageApp() {
           if (err instanceof BackendUnavailableError) {
             setIsStaticHost(true);
             throw new Error(
-              '此 Untitled 社群譜面檔案需於「皮膚與設定」填入後端網址才可載入；請切換「Sekai.best 官方譜面庫」或「osu! 網路曲庫」遊玩'
+              '此 Untitled 原譜檔案需代理網址載入；您也可直接點「AI 自動 4 難度」用該歌曲音軌生成可遊玩版本'
             );
           }
           throw err;
@@ -1495,17 +1647,21 @@ function BeatStageApp() {
       if (!audioRes.ok) throw new Error('無法載入歌曲音訊');
       const audioBuffer = await rhythmAudio.decodeAudio(await audioRes.arrayBuffer());
 
+      const cachedAuto = untitledGeneratedChartsRef.current.get(selectedSonolus.name);
+
       setEditorSession({
         song: {
           title: selectedSonolus.title,
           artist: selectedSonolus.artists,
-          bpm: 135,
+          bpm: cachedAuto?.bpm || 135,
           coverUrl: selectedSonolus.coverUrl,
           audioSourceType: 'sonolus_bgm',
           audioSourceUrl: selectedSonolus.bgmUrl,
         },
         audioBuffer,
         initialEngine: 'sekai',
+        initialNotes: cachedAuto?.notes,
+        initialConnectors: cachedAuto?.connectors,
       });
     } catch (err) {
       setLaunchError(getErrMsg(err, '開啟製譜器失敗'));
@@ -1569,8 +1725,14 @@ function BeatStageApp() {
             lane: n.lane,
             size: n.size,
             kind: n.kind,
-            critical: n.kind === 'critical_tap' || n.kind === 'critical_flick',
+            critical: n.kind.startsWith('critical_'),
             flickDirection: n.flickDirection ?? 0,
+            isHead: n.kind === 'slide_start' || n.kind === 'critical_slide_start',
+            isTail:
+              n.kind === 'slide_end' ||
+              n.kind === 'critical_slide_end' ||
+              n.kind === 'slide_end_flick' ||
+              n.kind === 'critical_slide_end_flick',
           })),
           connectors: (chartDoc.connectors || []).map((c) => ({
             ...c,
@@ -1932,6 +2094,298 @@ function BeatStageApp() {
     );
   }
 
+  const resolveLocalAudioBuffer = async (rec: LocalChartRecord): Promise<AudioBuffer> => {
+    if (rec.audioKey) {
+      const raw = await loadLocalAudioBlob(rec.audioKey);
+      if (raw) {
+        return rhythmAudio.decodeAudio(raw);
+      }
+    }
+    if (rec.osuSetId && rec.osuAudioFilename) {
+      const hasCustomBackend = Boolean(customApiBase || ENV_API_BASE);
+      if (isStaticHost && !hasCustomBackend) {
+        const buf = await getStaticOsuFileBuffer(rec.osuSetId, rec.osuAudioFilename);
+        return rhythmAudio.decodeAudio(buf);
+      }
+      const res = await fetch(
+        apiUrl(`/api/osu/file/${rec.osuSetId}?name=${encodeURIComponent(rec.osuAudioFilename)}`)
+      );
+      if (!res.ok) throw new Error('無法讀取此譜面關聯的音訊檔');
+      return rhythmAudio.decodeAudio(await res.arrayBuffer());
+    }
+    if (rec.audioUrl) {
+      return fetchAudioBufferFromUrl(rec.audioUrl);
+    }
+    throw new Error('找不到此譜面的本機或網路音訊來源');
+  };
+
+  const playLocalRecord = async (rec: LocalChartRecord) => {
+    try {
+      stopPreview();
+      rhythmAudio.ensureContext();
+      setLaunching(true);
+      setLocalNotice('');
+      const audioBuffer = await resolveLocalAudioBuffer(rec);
+
+      if (rec.format === 'osu_raw' && rec.rawText) {
+        const beatmap = parseOsuBeatmap(rec.rawText);
+        launchPlaySession({
+          kind: 'osu',
+          beatmap,
+          audioBuffer,
+          coverUrl: rec.coverUrl,
+          songKey: rec.songKey,
+          difficultyKey: makeOsuDiffKey(undefined, rec.title, rec.difficultyLabel),
+        });
+        return;
+      }
+      if (rec.format === 'sus_raw' && rec.rawText) {
+        const parsed = parseSusChart(rec.rawText, rec.bgmOffsetSec || 0);
+        launchPlaySession({
+          kind: 'sekai',
+          chart: parsed,
+          audioBuffer,
+          title: rec.title,
+          artist: rec.artist,
+          difficulty: `${rec.difficultyLabel} Lv.${rec.rating}`,
+          coverUrl: rec.coverUrl,
+          songKey: rec.songKey,
+          difficultyKey: makeSekaiDiffKey(undefined, rec.title, rec.difficultyLabel),
+        });
+        return;
+      }
+      if (rec.format === 'sonolus_raw' && rec.rawText) {
+        const parsed = parseSonolusLevelData(JSON.parse(rec.rawText));
+        launchPlaySession({
+          kind: 'sekai',
+          chart: parsed,
+          audioBuffer,
+          title: rec.title,
+          artist: rec.artist,
+          difficulty: `${rec.difficultyLabel} Lv.${rec.rating}`,
+          coverUrl: rec.coverUrl,
+          songKey: rec.songKey,
+          difficultyKey: makeSekaiDiffKey(undefined, rec.title, rec.difficultyLabel),
+        });
+        return;
+      }
+
+      const notes = rec.notes || [];
+      const connectors = rec.connectors || [];
+      if (rec.engine === 'sekai') {
+        const parsed: ParsedSekaiChart = {
+          bgmOffsetMs: 0,
+          bpm: rec.bpm || 120,
+          durationMs: rec.durationMs,
+          notes: notes.map((n) => ({
+            id: n.id,
+            timeMs: n.timeMs,
+            beat: (n.timeMs / 60000) * (rec.bpm || 120),
+            lane: n.lane,
+            size: n.size,
+            kind: n.kind,
+            critical: n.kind.startsWith('critical_'),
+            flickDirection: n.flickDirection ?? 0,
+            isHead: n.kind === 'slide_start' || n.kind === 'critical_slide_start',
+            isTail:
+              n.kind === 'slide_end' ||
+              n.kind === 'critical_slide_end' ||
+              n.kind === 'slide_end_flick' ||
+              n.kind === 'critical_slide_end_flick',
+          })),
+          connectors: connectors.map((c) => ({ ...c, ease: 'linear' })),
+          simLines: [],
+        };
+        launchPlaySession({
+          kind: 'sekai',
+          chart: parsed,
+          audioBuffer,
+          title: rec.title,
+          artist: rec.artist,
+          difficulty: `${rec.difficultyLabel} Lv.${rec.rating}`,
+          coverUrl: rec.coverUrl,
+          songKey: rec.songKey,
+          difficultyKey: makeSekaiDiffKey(undefined, rec.title, rec.difficultyLabel),
+        });
+      } else {
+        const skin = getSkinConfig(mods.skinId);
+        const parsed: ParsedOsuBeatmap = {
+          title: rec.title,
+          artist: rec.artist,
+          creator: 'Local Custom',
+          version: rec.difficultyLabel,
+          audioFilename: '',
+          backgroundFilename: '',
+          mode: 0,
+          hp: 5,
+          cs: 4,
+          ar: 8.5,
+          od: 7,
+          sliderMultiplier: 1.4,
+          sliderTickRate: 1,
+          comboColors: skin.osu.comboColors,
+          timingPoints: [
+            {
+              time: 0,
+              beatLength: 60000 / (rec.bpm || 120),
+              meter: 4,
+              uninherited: true,
+              svMultiplier: 1,
+            },
+          ],
+          hitObjects: notes.map((n, idx) => ({
+            id: idx,
+            x: n.lane,
+            y: n.y ?? 192,
+            time: n.timeMs,
+            endTime: n.timeMs,
+            type: 'circle',
+            newCombo: idx % 4 === 0,
+            comboColorIndex: Math.floor(idx / 4) % 4,
+            comboNumber: (idx % 4) + 1,
+            hitSound: 0,
+          })),
+          durationMs: rec.durationMs,
+        };
+        launchPlaySession({
+          kind: 'osu',
+          beatmap: parsed,
+          audioBuffer,
+          coverUrl: rec.coverUrl,
+          songKey: rec.songKey,
+          difficultyKey: makeOsuDiffKey(undefined, rec.title, rec.difficultyLabel),
+        });
+      }
+    } catch (err) {
+      setLocalNotice(getErrMsg(err, '啟動本機譜面失敗'));
+    } finally {
+      setLaunching(false);
+    }
+  };
+
+  const editLocalRecord = async (rec: LocalChartRecord) => {
+    try {
+      stopPreview();
+      rhythmAudio.ensureContext();
+      setLocalBusyKey(rec.id);
+      const audioBuffer = await resolveLocalAudioBuffer(rec);
+      let initialNotes = rec.notes;
+      let initialConnectors = rec.connectors;
+      if ((!initialNotes || initialNotes.length === 0) && rec.format === 'sus_raw' && rec.rawText) {
+        const parsed = parseSusChart(rec.rawText, rec.bgmOffsetSec || 0);
+        initialNotes = parsed.notes.map((n) => ({
+          id: n.id,
+          timeMs: n.timeMs,
+          lane: n.lane,
+          size: n.size,
+          kind: n.kind,
+          flickDirection: n.flickDirection,
+        }));
+        initialConnectors = parsed.connectors.map((c) => ({
+          headId: c.headId,
+          tailId: c.tailId,
+          headTimeMs: c.headTimeMs,
+          tailTimeMs: c.tailTimeMs,
+          headLane: c.headLane,
+          tailLane: c.tailLane,
+          headSize: c.headSize,
+          tailSize: c.tailSize,
+          critical: c.critical,
+        }));
+      }
+      setEditorSession({
+        song: {
+          title: rec.title,
+          artist: rec.artist,
+          bpm: rec.bpm || 120,
+          coverUrl: rec.coverUrl,
+          audioSourceType: rec.osuSetId
+            ? 'osu_set'
+            : rec.audioUrl
+              ? 'sonolus_bgm'
+              : 'url',
+          audioSourceUrl: rec.audioUrl || '',
+          osuSetId: rec.osuSetId,
+          osuAudioFilename: rec.osuAudioFilename,
+          isLocalAudio: Boolean(rec.audioKey),
+        },
+        audioBuffer,
+        initialEngine: rec.engine,
+        initialNotes,
+        initialConnectors,
+      });
+    } catch (err) {
+      setLocalNotice(getErrMsg(err, '開啟編輯器失敗'));
+    } finally {
+      setLocalBusyKey(null);
+    }
+  };
+
+  const generateAllDiffsForLocalGroup = async (groupSongKey: string, sample: LocalChartRecord) => {
+    try {
+      setLocalBusyKey(groupSongKey);
+      setLocalNotice('');
+      const audioBuffer = await resolveLocalAudioBuffer(sample);
+      const diffs: AutoChartDifficulty[] = ['easy', 'normal', 'hard', 'expert'];
+      const records: LocalChartRecord[] = diffs.map((d, idx) => {
+        const res = analyzeAudioAndGenerateChart(audioBuffer, {
+          engine: sample.engine,
+          difficulty: d,
+          title: sample.title,
+          artist: sample.artist,
+          coverUrl: sample.coverUrl,
+          skinId: mods.skinId,
+        });
+        return {
+          id: `${groupSongKey}_auto_${sample.engine}_${d}`,
+          songKey: groupSongKey,
+          source: 'generated',
+          engine: sample.engine,
+          title: sample.title,
+          artist: sample.artist,
+          difficultyLabel: res.difficultyLabel,
+          rating: res.rating,
+          bpm: res.bpm,
+          coverUrl: sample.coverUrl,
+          durationMs: Math.round(audioBuffer.duration * 1000),
+          audioKey: sample.audioKey,
+          audioUrl: sample.audioUrl,
+          osuSetId: sample.osuSetId,
+          osuAudioFilename: sample.osuAudioFilename,
+          format: 'compact',
+          notes: res.notes,
+          connectors: res.connectors,
+          createdAt: Date.now() + idx,
+        };
+      });
+      await saveLocalChartRecords(records);
+      await refreshLocalCharts();
+      setSelectedLocalDiffBySong((prev) => ({ ...prev, [groupSongKey]: records[1].id }));
+      setLocalNotice(`已為「${sample.title}」生成 EASY / NORMAL / HARD / EXPERT 4 種難度！`);
+    } catch (err) {
+      setLocalNotice(getErrMsg(err, '自動生成多難度失敗'));
+    } finally {
+      setLocalBusyKey(null);
+    }
+  };
+
+  const localSongGroups = React.useMemo(() => {
+    const map = new Map<string, LocalChartRecord[]>();
+    for (const rec of localCharts) {
+      const arr = map.get(rec.songKey) || [];
+      arr.push(rec);
+      map.set(rec.songKey, arr);
+    }
+    return Array.from(map.entries()).map(([songKey, diffs]) => {
+      const sorted = [...diffs].sort((a, b) => a.rating - b.rating);
+      return {
+        songKey,
+        primary: sorted[0],
+        diffs: sorted,
+      };
+    });
+  }, [localCharts]);
+
   // 2. Active Play-to-Chart Editor
   if (editorSession) {
     return (
@@ -1964,6 +2418,44 @@ function BeatStageApp() {
             coverUrl: editorSession.song.coverUrl,
             returnToEditor: true,
           });
+        }}
+        onSaveLocalChart={async (payload) => {
+          const songKey = `custom_${payload.title.toLowerCase().replace(/\s+/g, '_')}_${Math.round(editorSession.audioBuffer.duration)}`;
+          let audioKey: string | undefined;
+          if (editorSession.song.isLocalAudio) {
+            audioKey = `audio_${songKey}`;
+            const existingAudio = await loadLocalAudioBlob(audioKey).catch(() => null);
+            if (!existingAudio) {
+              const wavBuf = encodeAudioBufferToWavBuffer(editorSession.audioBuffer);
+              await saveLocalAudioBlob(audioKey, wavBuf, 'audio/wav');
+            }
+          }
+          const rec: LocalChartRecord = {
+            id: `custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            songKey,
+            source: 'custom',
+            engine: payload.engine,
+            title: payload.title,
+            artist: payload.artist,
+            difficultyLabel: payload.difficultyLabel,
+            rating: payload.rating,
+            bpm: payload.bpm,
+            coverUrl: editorSession.song.coverUrl,
+            durationMs: payload.durationMs,
+            audioKey,
+            audioUrl: editorSession.song.audioSourceUrl || undefined,
+            osuSetId: editorSession.song.osuSetId,
+            osuAudioFilename: editorSession.song.osuAudioFilename,
+            format: 'compact',
+            notes: payload.notes,
+            connectors: payload.connectors,
+            createdAt: Date.now(),
+          };
+          await saveLocalChartRecord(rec);
+          await refreshLocalCharts();
+          setEditorSession(null);
+          setActiveTab('local');
+          setLocalNotice(`已將自製譜面「${payload.title} · ${payload.difficultyLabel}」儲存至匯入/自製分類！`);
         }}
         onPublished={() => {
           setEditorSession(null);
@@ -2063,6 +2555,22 @@ function BeatStageApp() {
               }`}
             >
               osu! 網路曲庫
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('local')}
+              style={
+                activeTab === 'local'
+                  ? { color: activeSkinUi.accentPrimary, borderColor: activeSkinUi.accentPrimary }
+                  : undefined
+              }
+              className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'local'
+                  ? 'border-b-2 font-bold'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              匯入/自製{localSongGroups.length > 0 ? ` (${localSongGroups.length})` : ''}
             </button>
             <button
               type="button"
@@ -2185,6 +2693,243 @@ function BeatStageApp() {
 
       {/* Main Content Workspace */}
       <main className="relative z-10 flex-1 min-h-0 overflow-hidden max-w-7xl w-full mx-auto px-3 sm:px-6 px-safe pt-2 sm:pt-3.5 compact-landscape:pt-1.5 pb-0 wide:pb-3 lg:pb-5 flex flex-col">
+        {/* === IMPORTED & USER-CREATED LOCAL LIBRARY TAB === */}
+        {activeTab === 'local' && (
+          <section className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-4 pr-0.5 pb-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h1 className="font-display text-xl sm:text-2xl font-black tracking-tight text-white">
+                  匯入歌曲與本機自製譜面
+                </h1>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  集中管理匯入的 .osz / .sus / 音樂檔與個人編輯器創作，支援隨時一鍵生成 EASY ~ EXPERT 多難度
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowImport(true)}
+                  style={{
+                    backgroundColor: activeSkinUi.accentPrimary,
+                    color: activeSkinUi.accentOnPrimary,
+                    borderRadius: activeSkinUi.radiusButton,
+                  }}
+                  className="native-tap h-10 px-4 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  匯入歌曲 / 譜面
+                </button>
+              </div>
+            </div>
+
+            {localNotice && (
+              <div
+                style={{ borderColor: `${activeSkinUi.accentPrimary}55` }}
+                className="bg-teal-500/10 border rounded-2xl px-4 py-2.5 text-xs text-teal-200 flex items-center justify-between gap-2"
+              >
+                <span>{localNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setLocalNotice('')}
+                  className="text-slate-400 hover:text-white shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {localSongGroups.length === 0 ? (
+              <div
+                style={{
+                  backgroundColor: activeSkinUi.surfaceBg,
+                  borderColor: activeSkinUi.borderColor,
+                  borderRadius: activeSkinUi.radiusCard,
+                }}
+                className="border p-10 text-center space-y-3"
+              >
+                <FolderOpen
+                  className="w-9 h-9 mx-auto"
+                  style={{ color: activeSkinUi.accentPrimary }}
+                />
+                <div className="text-sm font-bold text-white">尚未有匯入或自製譜面</div>
+                <p className="text-xs text-slate-400 max-w-md mx-auto">
+                  點選「匯入歌曲 / 譜面」上傳 .osz、.sus/.json 或自選歌曲音訊自動生成多難度，或在製譜編輯器中點「存至本機」，都會自動收錄在這裡。
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowImport(true)}
+                  style={{
+                    backgroundColor: activeSkinUi.accentPrimary,
+                    color: activeSkinUi.accentOnPrimary,
+                    borderRadius: activeSkinUi.radiusButton,
+                  }}
+                  className="native-tap h-10 px-5 text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  立即匯入或自製
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {localSongGroups.map(({ songKey, primary, diffs }) => {
+                  const chosenId = selectedLocalDiffBySong[songKey];
+                  const activeDiff = diffs.find((d) => d.id === chosenId) || diffs[0];
+                  const isBusy = localBusyKey === songKey || localBusyKey === activeDiff.id;
+                  return (
+                    <div
+                      key={songKey}
+                      style={{
+                        backgroundColor: activeSkinUi.surfaceBg,
+                        borderColor: activeSkinUi.borderColor,
+                        borderRadius: activeSkinUi.radiusCard,
+                      }}
+                      className="backdrop-blur-xl border p-3.5 flex flex-col gap-3"
+                    >
+                      <div className="flex items-center gap-3">
+                        <CoverImage
+                          src={primary.coverUrl || STAGE_BG}
+                          alt={primary.title}
+                          proxy={false}
+                          className="w-14 h-14 rounded-[14px] object-cover shrink-0 border border-white/10"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                primary.engine === 'sekai'
+                                  ? 'bg-teal-500/20 text-teal-300'
+                                  : 'bg-pink-500/20 text-pink-300'
+                              }`}
+                            >
+                              {primary.engine === 'sekai' ? 'SEKAI' : 'osu!'}
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              {primary.source === 'imported'
+                                ? '本地匯入'
+                                : primary.source === 'generated'
+                                  ? '自動生譜'
+                                  : '自製創作'}
+                            </span>
+                          </div>
+                          <h3 className="font-display font-bold text-sm text-white truncate mt-0.5">
+                            {primary.title}
+                          </h3>
+                          <p className="text-xs text-slate-400 truncate">
+                            {primary.artist} · {primary.bpm} BPM
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Difficulty Picker Row */}
+                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                        {diffs.map((d) => {
+                          const isSel = d.id === activeDiff.id;
+                          return (
+                            <button
+                              key={d.id}
+                              type="button"
+                              onClick={() =>
+                                setSelectedLocalDiffBySong((prev) => ({
+                                  ...prev,
+                                  [songKey]: d.id,
+                                }))
+                              }
+                              style={
+                                isSel
+                                  ? {
+                                      backgroundColor: `${activeSkinUi.accentPrimary}26`,
+                                      borderColor: activeSkinUi.accentPrimary,
+                                      color: '#FFFFFF',
+                                    }
+                                  : undefined
+                              }
+                              className={`native-tap h-7 px-2.5 rounded-lg border text-[11px] font-bold shrink-0 whitespace-nowrap ${
+                                isSel
+                                  ? ''
+                                  : 'bg-white/[0.04] border-white/[0.08] text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              {d.difficultyLabel} Lv.{d.rating}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Song Action Dock */}
+                      <div className="flex items-center gap-1.5 pt-2 border-t border-white/[0.07]">
+                        <button
+                          type="button"
+                          disabled={launching || isBusy}
+                          onClick={() => void playLocalRecord(activeDiff)}
+                          style={{
+                            backgroundColor:
+                              activeDiff.engine === 'sekai'
+                                ? activeSkinUi.accentPrimary
+                                : activeSkinUi.accentSecondary,
+                            color:
+                              activeDiff.engine === 'sekai'
+                                ? activeSkinUi.accentOnPrimary
+                                : '#FFFFFF',
+                            borderRadius: activeSkinUi.radiusButton,
+                          }}
+                          className="native-tap flex-1 h-9 disabled:opacity-45 font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap"
+                        >
+                          {launching ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                          )}
+                          遊玩
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void editLocalRecord(activeDiff)}
+                          title="在編輯器開啟調整"
+                          className="native-tap h-9 px-2.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-slate-200 text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <PenTool className="w-3.5 h-3.5" />
+                          編輯
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void generateAllDiffsForLocalGroup(songKey, primary)}
+                          title="自動生成 EASY / NORMAL / HARD / EXPERT 4 種難度"
+                          className="native-tap h-9 px-2.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] text-teal-300 text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
+                        >
+                          {localBusyKey === songKey ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Wand2 className="w-3.5 h-3.5" />
+                          )}
+                          多難度
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={async () => {
+                            if (diffs.length > 1) {
+                              await deleteLocalChartRecord(activeDiff.id);
+                            } else {
+                              await deleteLocalSongGroup(songKey);
+                            }
+                            await refreshLocalCharts();
+                          }}
+                          title={diffs.length > 1 ? '刪除此難度' : '刪除此曲目'}
+                          className="native-tap h-9 w-9 flex items-center justify-center rounded-xl bg-white/[0.05] hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
         {/* === COMMUNITY CHARTS TAB === */}
         {activeTab === 'community' && (
           <section className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-4 pr-0.5 pb-4">
@@ -3695,32 +4440,53 @@ function BeatStageApp() {
                 )}
 
                 {engine === 'sekai' && selectedSonolusGroup ? (
-                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                    {activeSonolusLevels.map((lvl, idx) => {
-                      const isSel = idx === selectedSonolusDiffIdx;
-                      const badgeCls =
-                        SEKAI_DIFF_BADGE[lvl.difficultyTag.toUpperCase()] ||
-                        'text-teal-300 border-teal-400/40 bg-teal-500/15';
-                      const diffTier = getSonolusDiffTier(lvl, clearRecords, history);
-                      return (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                      {activeSonolusLevels.map((lvl, idx) => {
+                        const isSel = idx === selectedSonolusDiffIdx;
+                        const badgeCls =
+                          SEKAI_DIFF_BADGE[lvl.difficultyTag.toUpperCase()] ||
+                          'text-teal-300 border-teal-400/40 bg-teal-500/15';
+                        const diffTier = getSonolusDiffTier(lvl, clearRecords, history);
+                        return (
+                          <button
+                            key={lvl.name}
+                            type="button"
+                            onClick={() => setSelectedSonolusDiffIdx(idx)}
+                            className={`native-tap h-8 px-2.5 rounded-[10px] border shrink-0 flex items-center gap-1.5 whitespace-nowrap ${
+                              isSel
+                                ? `${badgeCls} ring-1 ring-white/35`
+                                : 'bg-white/[0.045] border-white/[0.07] text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            <DifficultyDiamonds tiers={[diffTier]} size="xs" />
+                            <span className="text-[11px] font-bold">{lvl.difficultyTag}</span>
+                            <span className="font-mono-num text-[11px] font-bold">
+                              Lv.{lvl.rating}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      {sonolusServer === 'untitled' && (
                         <button
-                          key={lvl.name}
                           type="button"
-                          onClick={() => setSelectedSonolusDiffIdx(idx)}
-                          className={`native-tap h-8 px-2.5 rounded-[10px] border shrink-0 flex items-center gap-1.5 whitespace-nowrap ${
-                            isSel
-                              ? `${badgeCls} ring-1 ring-white/35`
-                              : 'bg-white/[0.045] border-white/[0.07] text-slate-400 hover:text-white'
-                          }`}
+                          disabled={generatingUntitledKey === selectedSonolusGroup.groupKey}
+                          onClick={() => void generateUntitledDifficulties(selectedSonolusGroup)}
+                          style={{
+                            borderColor: `${activeSkinUi.accentPrimary}66`,
+                            backgroundColor: `${activeSkinUi.accentPrimary}1A`,
+                          }}
+                          className="native-tap h-8 px-2.5 rounded-[10px] border shrink-0 flex items-center gap-1 text-[11px] font-bold text-teal-200 whitespace-nowrap"
                         >
-                          <DifficultyDiamonds tiers={[diffTier]} size="xs" />
-                          <span className="text-[11px] font-bold">{lvl.difficultyTag}</span>
-                          <span className="font-mono-num text-[11px] font-bold">
-                            Lv.{lvl.rating}
-                          </span>
+                          {generatingUntitledKey === selectedSonolusGroup.groupKey ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Wand2 className="w-3 h-3" />
+                          )}
+                          AI 自動 4 難度
                         </button>
-                      );
-                    })}
+                      )}
+                    </div>
                   </div>
                 ) : engine === 'osu' && selectedOsuSet ? (
                   unpackingSet ? (
@@ -3732,7 +4498,7 @@ function BeatStageApp() {
                       <span>正在載入譜面難度...</span>
                     </div>
                   ) : unpackedDiffs.length > 0 ? (
-                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                       {unpackedDiffs.map((d, idx) => {
                         const isSel = idx === selectedUnpackedIdx;
                         const diffTier = getOsuDiffTier(selectedOsuSet, d.version, clearRecords, history);
@@ -3770,6 +4536,7 @@ function BeatStageApp() {
                   </div>
                 )}
 
+                <div className="pt-2 border-t border-white/[0.08] space-y-2">
                 <div className="grid grid-cols-3 gap-1.5">
                   <button
                     type="button"
@@ -3921,11 +4688,12 @@ function BeatStageApp() {
                     </>
                   )}
                 </div>
+                </div>
               </div>
             </section>
 
             {/* Right Column: Desktop & Phone-Landscape Detail & Launch Panel */}
-            <aside className="hidden wide:flex wide:flex-col min-h-0 overflow-y-auto overscroll-contain">
+            <aside className="hidden wide:flex wide:flex-col min-h-0 overflow-hidden">
               <DetailPanel
                 engine={engine}
                 selectedOsuGroup={selectedOsuGroup}
@@ -3948,6 +4716,15 @@ function BeatStageApp() {
                 }}
                 selectedSonolusDiffIdx={selectedSonolusDiffIdx}
                 onSelectSonolusDiffIdx={setSelectedSonolusDiffIdx}
+                onGenerateUntitledDiffs={
+                  selectedSonolusGroup?.server === 'untitled'
+                    ? () => void generateUntitledDifficulties(selectedSonolusGroup)
+                    : undefined
+                }
+                generatingUntitled={
+                  Boolean(selectedSonolusGroup) &&
+                  generatingUntitledKey === selectedSonolusGroup?.groupKey
+                }
                 clearRecords={clearRecords}
                 history={history}
                 skinUi={activeSkinUi}
@@ -3970,7 +4747,7 @@ function BeatStageApp() {
         )}
       </main>
 
-      {/* Mobile Portrait Native Bottom Tab Bar (5 Tabs) */}
+      {/* Mobile Portrait Native Bottom Tab Bar (6 Tabs) */}
       <nav
         className="relative z-30 shrink-0 wide:hidden backdrop-blur-2xl border-t pb-[env(safe-area-inset-bottom)] px-safe transition-colors duration-300"
         style={{
@@ -3978,7 +4755,7 @@ function BeatStageApp() {
           borderColor: activeSkinUi.borderColor,
         }}
       >
-        <div className="grid grid-cols-5 h-13 items-center">
+        <div className="grid grid-cols-6 h-13 items-center">
           <button
             type="button"
             onClick={() => {
@@ -3994,7 +4771,7 @@ function BeatStageApp() {
               activeTab === 'library' && engine === 'sekai' ? '' : 'text-slate-400'
             }`}
           >
-            <Music className="w-[19px] h-[19px]" />
+            <Music className="w-[18px] h-[18px]" />
             <span className="text-[10px] font-semibold mt-0.5">SEKAI</span>
           </button>
           <button
@@ -4012,8 +4789,19 @@ function BeatStageApp() {
               activeTab === 'library' && engine === 'osu' ? '' : 'text-slate-400'
             }`}
           >
-            <Disc3 className="w-[19px] h-[19px]" />
+            <Disc3 className="w-[18px] h-[18px]" />
             <span className="text-[10px] font-semibold mt-0.5">osu!</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('local')}
+            style={activeTab === 'local' ? { color: activeSkinUi.accentPrimary } : undefined}
+            className={`native-tap flex flex-col items-center justify-center h-full ${
+              activeTab === 'local' ? '' : 'text-slate-400'
+            }`}
+          >
+            <FolderOpen className="w-[18px] h-[18px]" />
+            <span className="text-[10px] font-semibold mt-0.5">匯入自製</span>
           </button>
           <button
             type="button"
@@ -4023,7 +4811,7 @@ function BeatStageApp() {
               activeTab === 'community' ? '' : 'text-slate-400'
             }`}
           >
-            <Globe2 className="w-[19px] h-[19px]" />
+            <Globe2 className="w-[18px] h-[18px]" />
             <span className="text-[10px] font-semibold mt-0.5">社群譜</span>
           </button>
           <button
@@ -4034,7 +4822,7 @@ function BeatStageApp() {
               activeTab === 'history' ? '' : 'text-slate-400'
             }`}
           >
-            <Trophy className="w-[19px] h-[19px]" />
+            <Trophy className="w-[18px] h-[18px]" />
             <span className="text-[10px] font-semibold mt-0.5">紀錄</span>
           </button>
           <button
@@ -4045,7 +4833,7 @@ function BeatStageApp() {
               activeTab === 'settings' ? '' : 'text-slate-400'
             }`}
           >
-            <SlidersHorizontal className="w-[19px] h-[19px]" />
+            <SlidersHorizontal className="w-[18px] h-[18px]" />
             <span className="text-[10px] font-semibold mt-0.5">皮膚</span>
           </button>
         </div>
@@ -4066,6 +4854,13 @@ function BeatStageApp() {
         <LocalImportModal
           skinUi={activeSkinUi}
           onClose={() => setShowImport(false)}
+          onSavedToLocal={(recs) => {
+            void refreshLocalCharts();
+            if (recs.length > 1) {
+              setActiveTab('local');
+              setLocalNotice(`已匯入「${recs[0].title}」共 ${recs.length} 個難度版本至匯入/自製分類！`);
+            }
+          }}
           onPlayOsu={(beatmap, audioBuffer, coverUrl) => {
             setShowImport(false);
             launchPlaySession({ kind: 'osu', beatmap, audioBuffer, coverUrl });
@@ -4142,6 +4937,8 @@ interface DetailPanelProps {
   onSelectVocalIdx: (idx: number) => void;
   selectedSonolusDiffIdx: number;
   onSelectSonolusDiffIdx: (idx: number) => void;
+  onGenerateUntitledDiffs?: () => void;
+  generatingUntitled?: boolean;
   clearRecords: ClearRecordsMap;
   history: PlayResult[];
   skinUi: SkinUiTheme;
@@ -4187,6 +4984,8 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
   onSelectVocalIdx,
   selectedSonolusDiffIdx,
   onSelectSonolusDiffIdx,
+  onGenerateUntitledDiffs,
+  generatingUntitled,
   clearRecords,
   history,
   skinUi,
@@ -4230,14 +5029,14 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
 
     return (
       <div
-        className="backdrop-blur-2xl border overflow-hidden space-y-5 compact-landscape:space-y-2.5 transition-colors duration-300"
+        className="backdrop-blur-2xl border overflow-hidden flex flex-col max-h-full transition-colors duration-300"
         style={{
           backgroundColor: skinUi.surfaceElevated,
           borderColor: skinUi.borderColor,
           borderRadius: skinUi.radiusCard,
         }}
       >
-        <div className="relative h-48 compact-landscape:h-22 overflow-hidden">
+        <div className="relative h-44 compact-landscape:h-20 shrink-0 overflow-hidden">
           <CoverImage
             src={selectedOsuSet.coverUrl}
             alt={selectedOsuSet.title}
@@ -4249,7 +5048,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
               background: `linear-gradient(to top, ${skinUi.surfaceElevated} 4%, rgba(13,15,22,0.55) 60%, transparent 100%)`,
             }}
           />
-          <div className="absolute bottom-4 compact-landscape:bottom-2 left-5 compact-landscape:left-3.5 right-5 compact-landscape:right-3.5 flex items-end justify-between gap-3">
+          <div className="absolute bottom-3.5 compact-landscape:bottom-2 left-5 compact-landscape:left-3.5 right-5 compact-landscape:right-3.5 flex items-end justify-between gap-3">
             <div className="min-w-0">
               <div
                 className="text-xs compact-landscape:text-[11px] font-semibold"
@@ -4279,7 +5078,8 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
           </div>
         </div>
 
-        <div className="px-5 compact-landscape:px-3.5 pb-6 compact-landscape:pb-3 space-y-4 compact-landscape:space-y-2">
+        {/* Scrollable Middle: Variants & Difficulty Picker */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 compact-landscape:px-3.5 py-3.5 compact-landscape:py-2 space-y-3.5 compact-landscape:space-y-2">
           {selectedOsuGroup && selectedOsuGroup.variants.length > 1 && (
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -4331,7 +5131,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
                 正在從網路鏡像下載並解壓譜面...
               </div>
             ) : unpackedDiffs.length > 0 ? (
-              <div className="max-h-44 compact-landscape:max-h-24 overflow-y-auto space-y-1.5 compact-landscape:space-y-1 pr-1">
+              <div className="space-y-1.5 compact-landscape:space-y-1 pr-0.5">
                 {unpackedDiffs.map((d, idx) => {
                   const isSel = idx === selectedUnpackedIdx;
                   const diffTier = getOsuDiffTier(selectedOsuSet, d.version, clearRecords, history);
@@ -4364,7 +5164,10 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
               <div className="text-xs text-slate-400 py-2">找不到可用的標準模式難度</div>
             )}
           </div>
+        </div>
 
+        {/* Dedicated Bottom Action Dock (Never crowded by Difficulty Picker) */}
+        <div className="shrink-0 border-t border-white/[0.08] px-5 compact-landscape:px-3.5 pt-3 compact-landscape:pt-2 pb-5 compact-landscape:pb-3 space-y-2.5 compact-landscape:space-y-1.5">
           <div className="grid grid-cols-3 gap-2 compact-landscape:gap-1.5">
             <button
               type="button"
@@ -4480,14 +5283,14 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
 
   return (
     <div
-      className="backdrop-blur-2xl border overflow-hidden space-y-5 compact-landscape:space-y-2.5 transition-colors duration-300"
+      className="backdrop-blur-2xl border overflow-hidden flex flex-col max-h-full transition-colors duration-300"
       style={{
         backgroundColor: skinUi.surfaceElevated,
         borderColor: skinUi.borderColor,
         borderRadius: skinUi.radiusCard,
       }}
     >
-      <div className="relative h-48 compact-landscape:h-22 overflow-hidden">
+      <div className="relative h-44 compact-landscape:h-20 shrink-0 overflow-hidden">
         <CoverImage
           src={selectedSonolusGroup.coverUrl}
           alt={selectedSonolusGroup.title}
@@ -4500,7 +5303,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
             background: `linear-gradient(to top, ${skinUi.surfaceElevated} 4%, rgba(13,15,22,0.55) 60%, transparent 100%)`,
           }}
         />
-        <div className="absolute bottom-4 compact-landscape:bottom-2 left-5 compact-landscape:left-3.5 right-5 compact-landscape:right-3.5 flex items-end justify-between gap-3">
+        <div className="absolute bottom-3.5 compact-landscape:bottom-2 left-5 compact-landscape:left-3.5 right-5 compact-landscape:right-3.5 flex items-end justify-between gap-3">
           <div className="min-w-0">
             <div
               className="text-xs compact-landscape:text-[11px] font-semibold"
@@ -4533,8 +5336,9 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
         </div>
       </div>
 
-      <div className="px-5 compact-landscape:px-3.5 pb-6 compact-landscape:pb-3 space-y-4 compact-landscape:space-y-2">
-        {/* Post-Selection Singer / Vocal Switcher for SEKAI (Horizontal swipeable rail) */}
+      {/* Scrollable Middle: Vocals, Variants & Difficulty Grid */}
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 compact-landscape:px-3.5 py-3.5 compact-landscape:py-2 space-y-3.5 compact-landscape:space-y-2">
+        {/* Post-Selection Singer / Vocal Switcher for SEKAI */}
         {activeSonolusVocals.length > 1 && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
@@ -4576,7 +5380,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
           </div>
         )}
 
-        {/* Post-Selection Variant Switcher for Untitled (Horizontal swipeable rail) */}
+        {/* Post-Selection Variant Switcher for Untitled */}
         {selectedSonolusGroup.variants && selectedSonolusGroup.variants.length > 1 && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between gap-2">
@@ -4619,9 +5423,30 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
         )}
 
         {/* Difficulty Selector inside song detail */}
-        <div className="space-y-2 compact-landscape:space-y-1">
-          <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400">
-            選擇譜面難度（共 {activeSonolusLevels.length} 種）
+        <div className="space-y-2 compact-landscape:space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400">
+              選擇譜面難度（共 {activeSonolusLevels.length} 種）
+            </div>
+            {onGenerateUntitledDiffs && (
+              <button
+                type="button"
+                disabled={generatingUntitled}
+                onClick={onGenerateUntitledDiffs}
+                style={{
+                  borderColor: `${skinUi.accentPrimary}66`,
+                  backgroundColor: `${skinUi.accentPrimary}1C`,
+                }}
+                className="native-tap h-7 px-2.5 rounded-lg border text-[11px] font-bold text-teal-200 flex items-center gap-1 shrink-0 whitespace-nowrap disabled:opacity-50"
+              >
+                {generatingUntitled ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Wand2 className="w-3 h-3" />
+                )}
+                {generatingUntitled ? '分析音軌生譜中...' : 'AI 自動生成 4 難度'}
+              </button>
+            )}
           </div>
           <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 compact-landscape:gap-1">
             {activeSonolusLevels.map((lvl, idx) => {
@@ -4656,7 +5481,10 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
             })}
           </div>
         </div>
+      </div>
 
+      {/* Dedicated Bottom Action Dock (Separated cleanly from Difficulty Chips) */}
+      <div className="shrink-0 border-t border-white/[0.08] px-5 compact-landscape:px-3.5 pt-3 compact-landscape:pt-2 pb-5 compact-landscape:pb-3 space-y-2.5 compact-landscape:space-y-1.5">
         <div className="grid grid-cols-3 gap-2 compact-landscape:gap-1.5">
           <button
             type="button"

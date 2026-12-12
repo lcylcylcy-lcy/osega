@@ -43,11 +43,11 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
 
   return (
     <div
-      className="fixed-app-screen z-50 flex flex-col items-center p-3 sm:p-6 overflow-y-auto px-safe"
+      className="fixed-app-screen z-50 flex items-center justify-center p-2.5 sm:p-6 pt-safe pb-safe px-safe overflow-hidden"
       style={{ background: bgGradient }}
     >
       <div
-        className="my-auto w-full max-w-lg border overflow-hidden shadow-2xl shrink-0 backdrop-blur-xl"
+        className="w-full max-w-lg max-h-[calc(var(--app-height,100dvh)-1.25rem)] flex flex-col border overflow-hidden shadow-2xl backdrop-blur-xl"
         style={{
           backgroundColor: cardBg,
           borderColor,
@@ -55,7 +55,7 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
         }}
       >
         {/* Top song banner */}
-        <div className="relative h-28 sm:h-40 overflow-hidden">
+        <div className="relative h-22 compact-landscape:h-14 sm:h-34 shrink-0 overflow-hidden">
           <CoverImage
             src={result.coverUrl}
             alt={result.title}
@@ -68,23 +68,25 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
               background: `linear-gradient(to top, ${cardBg} 6%, rgba(8,10,16,0.55) 55%, transparent 100%)`,
             }}
           />
-          <div className="absolute bottom-3 left-4 right-4 sm:bottom-4 sm:left-5 sm:right-5 flex items-end justify-between gap-4">
+          <div className="absolute bottom-2.5 left-3.5 right-3.5 sm:bottom-4 sm:left-5 sm:right-5 flex items-end justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-xs text-slate-300 truncate">
+              <p className="text-[11px] sm:text-xs text-slate-300 truncate">
                 {isSekai ? '世界企劃 SEKAI' : 'osu! 標準模式'} · {result.difficulty}
               </p>
-              <div className="flex items-center gap-2 mt-0.5">
-                <h2 className="font-display text-lg sm:text-2xl font-bold text-white truncate">
+              <div className="flex items-center gap-1.5 sm:gap-2 mt-0.5 min-w-0">
+                <h2 className="font-display text-base sm:text-2xl compact-landscape:text-sm font-bold text-white truncate">
                   {result.title}
                 </h2>
                 {clearTier !== 'none' && <DifficultyDiamonds tiers={[clearTier]} size="md" />}
               </div>
-              <p className="text-xs text-slate-400 truncate">{result.artist}</p>
+              <p className="text-[11px] sm:text-xs text-slate-400 truncate compact-landscape:hidden">
+                {result.artist}
+              </p>
             </div>
             <div className="flex flex-col items-end shrink-0">
               {clearText && (
                 <span
-                  className={`font-display text-[10px] sm:text-xs font-extrabold tracking-widest px-2.5 py-0.5 rounded-full mb-1 border ${
+                  className={`font-display text-[9px] sm:text-xs font-extrabold tracking-widest px-2 py-0.5 rounded-full mb-0.5 border ${
                     clearTier === 'ap'
                       ? 'bg-gradient-to-r from-cyan-400/20 via-white/15 to-pink-400/20 text-cyan-200 border-cyan-300/60'
                       : clearTier === 'fc'
@@ -95,28 +97,28 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
                   {clearText}
                 </span>
               )}
-              <div className={`font-display text-4xl sm:text-6xl font-extrabold leading-none ${gradeColor}`}>
+              <div className={`font-display text-3xl sm:text-5xl compact-landscape:text-2xl font-extrabold leading-none ${gradeColor}`}>
                 {result.grade}
               </div>
             </div>
           </div>
         </div>
 
-        {/* Score & Accuracy */}
-        <div className="p-4 sm:p-6 space-y-4 sm:space-y-5">
-          <div className="flex items-baseline justify-between border-b border-white/10 pb-4">
-            <div>
-              <div className="text-xs text-slate-400">
+        {/* Scrollable Score & Judgement Breakdown */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-6 compact-landscape:p-3 space-y-3 sm:space-y-4">
+          <div className="flex items-baseline justify-between gap-2 border-b border-white/10 pb-3">
+            <div className="min-w-0">
+              <div className="text-[11px] sm:text-xs text-slate-400">
                 {result.cleared ? '通關成績' : '挑戰失敗'}
                 {result.autoPlay ? ' · 自動演示' : ''}
               </div>
-              <div className="font-mono-num text-3xl sm:text-4xl font-bold text-white mt-0.5">
+              <div className="font-mono-num text-2xl sm:text-4xl font-bold text-white mt-0.5 truncate">
                 {result.score.toLocaleString()}
               </div>
             </div>
-            <div className="text-right">
-              <div className="text-xs text-slate-400">準確率 · 最大連擊</div>
-              <div className="font-mono-num text-lg sm:text-xl font-semibold text-slate-100 mt-0.5">
+            <div className="text-right shrink-0">
+              <div className="text-[11px] sm:text-xs text-slate-400">準確率 · 最大連擊</div>
+              <div className="font-mono-num text-base sm:text-xl font-semibold text-slate-100 mt-0.5">
                 {result.accuracy.toFixed(2)}% · {result.maxCombo}x
               </div>
             </div>
@@ -124,7 +126,7 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
 
           {/* Judgement breakdown */}
           {isSekai ? (
-            <div className="grid grid-cols-5 gap-2 text-center">
+            <div className="grid grid-cols-5 gap-1.5 sm:gap-2 text-center">
               <StatCell
                 label="PERFECT"
                 value={result.perfect}
@@ -136,7 +138,7 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
               <StatCell label="MISS" value={result.miss} color="text-rose-400" />
             </div>
           ) : (
-            <div className="grid grid-cols-4 gap-2 text-center">
+            <div className="grid grid-cols-4 gap-1.5 sm:gap-2 text-center">
               <StatCell label="300" value={result.perfect} color="text-sky-300" />
               <StatCell label="100" value={result.great} color="text-emerald-300" />
               <StatCell label="50" value={result.good} color="text-amber-300" />
@@ -145,40 +147,40 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
           )}
 
           {/* Coin Reward Banner */}
-          <div className="flex items-center justify-between bg-amber-500/10 border border-amber-400/25 rounded-xl px-4 py-2.5 text-xs">
-            <span className="text-amber-200 font-medium">
-              {result.autoPlay ? '自動演示模式不計入獎勵' : '本局結算獎勵（可於皮膚商店購買造型）'}
+          <div className="flex items-center justify-between gap-2 bg-amber-500/10 border border-amber-400/25 rounded-xl px-3.5 py-2 text-[11px] sm:text-xs">
+            <span className="text-amber-200 font-medium truncate">
+              {result.autoPlay ? '自動演示模式不計入獎勵' : '結算獎勵（可用於購買皮膚）'}
             </span>
-            <span className="font-mono-num font-bold text-amber-300 text-sm">
+            <span className="font-mono-num font-bold text-amber-300 text-xs sm:text-sm shrink-0">
               {result.autoPlay ? '+0 金幣' : `+${result.coinsEarned ?? 0} 金幣`}
             </span>
           </div>
+        </div>
 
-          {/* Actions */}
-          <div className="grid grid-cols-2 gap-3 pt-2">
-            <button
-              type="button"
-              onClick={onBack}
-              style={{ borderRadius: btnRadius }}
-              className="h-12 bg-white/10 hover:bg-white/15 text-slate-100 font-medium flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              返回曲庫
-            </button>
-            <button
-              type="button"
-              onClick={onRetry}
-              style={{
-                borderRadius: btnRadius,
-                backgroundColor: accentPrimary,
-                color: accentOnPrimary,
-              }}
-              className="h-12 font-semibold flex items-center justify-center gap-2 transition-opacity hover:opacity-90 whitespace-nowrap"
-            >
-              <RotateCcw className="w-4 h-4" />
-              再玩一次
-            </button>
-          </div>
+        {/* Pinned Actions Footer */}
+        <div className="px-3.5 sm:px-6 pb-3.5 sm:pb-5 pt-2.5 border-t border-white/10 shrink-0 grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={onBack}
+            style={{ borderRadius: btnRadius }}
+            className="native-tap h-11 sm:h-12 bg-white/10 hover:bg-white/15 text-slate-100 text-xs sm:text-sm font-medium flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            返回曲庫
+          </button>
+          <button
+            type="button"
+            onClick={onRetry}
+            style={{
+              borderRadius: btnRadius,
+              backgroundColor: accentPrimary,
+              color: accentOnPrimary,
+            }}
+            className="native-tap h-11 sm:h-12 text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-opacity hover:opacity-90 whitespace-nowrap"
+          >
+            <RotateCcw className="w-4 h-4" />
+            再玩一次
+          </button>
         </div>
       </div>
     </div>
@@ -190,9 +192,9 @@ const StatCell: React.FC<{ label: string; value: number; color: string }> = ({
   value,
   color,
 }) => (
-  <div className="bg-white/[0.04] border border-white/5 rounded-xl py-2.5 px-1">
-    <div className={`text-[11px] font-semibold ${color}`}>{label}</div>
-    <div className="font-mono-num text-base sm:text-lg font-bold text-white mt-0.5">
+  <div className="bg-white/[0.04] border border-white/5 rounded-xl py-2 px-1 min-w-0">
+    <div className={`text-[10px] sm:text-[11px] font-semibold truncate ${color}`}>{label}</div>
+    <div className="font-mono-num text-sm sm:text-lg font-bold text-white mt-0.5 truncate">
       {value}
     </div>
   </div>

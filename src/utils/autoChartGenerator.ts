@@ -299,13 +299,43 @@ export function analyzeAudioAndGenerateChart(
   const cfg = DIFF_CONFIG[options.difficulty];
   const { bpm, onsets, durationMs } = analyzeOnsets(audioBuffer, options.difficulty);
 
+  const clampLaneForSize = (rawLane: number, size: number) => {
+    const safeMin = -6 + size;
+    const safeMax = 6 - size;
+    const clamped = Math.max(safeMin, Math.min(safeMax, rawLane));
+    return Math.round(clamped * 2) / 2;
+  };
+
+  const sizePool: Record<AutoChartDifficulty, number[]> = {
+    easy: [1.25, 1.5, 2.0, 2.5],
+    normal: [1.0, 1.25, 1.5, 2.0],
+    hard: [0.75, 1.0, 1.25, 1.5, 2.0],
+    expert: [0.75, 1.0, 1.25, 1.5],
+  };
+
+  const pickNoteSize = (
+    diff: AutoChartDifficulty,
+    strength: number,
+    isAccent = false
+  ): number => {
+    const pool = sizePool[diff];
+    if (isAccent || strength > 0.86) {
+      return pool[Math.min(pool.length - 1, pool.length - (Math.random() < 0.45 ? 1 : 2))];
+    }
+    if (strength < 0.45 && pool.length >= 2) {
+      return pool[0];
+    }
+    const idx = Math.floor(Math.random() * pool.length);
+    return pool[idx];
+  };
+
   const compactNotes: CompactChartNote[] = [];
   const compactConnectors: CompactChartConnector[] = [];
 
   // Build SEKAI chart notes & connectors
-  const laneAnchors = [-4.5, -2.5, -0.5, 1.5, 3.5, 5];
-  const noteSize = options.difficulty === 'easy' ? 1.5 : 1.0;
-  let lastLaneIdx = 2;
+  const laneAnchors = [-4.5, -3, -1.5, 0, 1.5, 3, 4.5];
+  const beatMs = 60000 / Math.max(40, bpm);
+  let lastLaneIdx = 3;
   let stepDir = 1;
   let lastSlideEndMs = -1000;
   let idCounter = 1;
@@ -325,59 +355,136 @@ export function analyzeAudioAndGenerateChart(
       lastLaneIdx = laneAnchors.length - 2;
       stepDir = -1;
     }
-    const lane = Math.max(-5, Math.min(5, laneAnchors[lastLaneIdx]));
+
+    const noteSize = pickNoteSize(options.difficulty, onset.strength, onset.strength > 0.88);
+    const lane = clampLaneForSize(laneAnchors[lastLaneIdx], noteSize);
 
     const nextOnset = onsets[i + 1];
     const gapToNext = nextOnset ? nextOnset.timeMs - onset.timeMs : 9999;
 
-    // Sustained energy -> Slide ribbon!
-    if (
-      onset.sustainMs >= 290 &&
-      gapToNext >= 380 &&
-      Math.random() < cfg.slideChance * 1.45
-    ) {
+    // 1. Multi-segment & tapered Long Hold ("長音鍵") with bonus ticks & optional flick ending
+    const wantsDownbeatHold = i % 6 === 0 && gapToNext >= 380 && Math.random() < cfg.slideChance;
+    const wantsSustainHold =
+      onset.sustainMs >= 190 && gapToNext >= 340 && Math.random() < cfg.slideChance * 1.65;
+
+    if ((wantsSustainHold || wantsDownbeatHold) && onset.timeMs < durationMs - 450) {
+      const targetMaxSpan = options.difficulty === 'easy' ? 950 : 1280;
       const holdDur = Math.min(
-        Math.max(300, Math.round(onset.sustainMs * 0.8)),
-        Math.max(300, gapToNext - 130),
-        1100
+        Math.max(320, Math.round(Math.max(onset.sustainMs, beatMs) * 0.9)),
+        Math.max(320, gapToNext - 125),
+        targetMaxSpan
       );
       const tailTimeMs = onset.timeMs + holdDur;
       if (tailTimeMs < durationMs - 300) {
-        const tailShift =
-          options.difficulty === 'easy'
-            ? 0
-            : (Math.random() < 0.5 ? -1 : 1) * (Math.random() < 0.5 ? 2 : 0);
-        const tailLane = Math.max(-5, Math.min(5, lane + tailShift));
+        const isCrit = onset.strength > 0.76 && Math.random() < cfg.critChance * 1.25;
+        const headSize = pickNoteSize(options.difficulty, onset.strength, true);
+        const headLane = clampLaneForSize(lane, headSize);
         const headId = `auto_sh_${idCounter++}`;
-        const tailId = `auto_st_${idCounter++}`;
-        const isCrit = onset.strength > 0.8 && Math.random() < cfg.critChance;
+        const tailSize =
+          Math.random() < 0.55
+            ? pickNoteSize(options.difficulty, onset.strength * 0.85, false)
+            : headSize;
 
         compactNotes.push({
           id: headId,
           timeMs: onset.timeMs,
-          lane,
-          size: noteSize,
-          kind: 'slide_start',
+          lane: headLane,
+          size: headSize,
+          kind: isCrit ? 'critical_slide_start' : 'slide_start',
         });
+
+        const canBend = options.difficulty !== 'easy' && holdDur >= 540 && Math.random() < 0.55;
+        let prevSegId = headId;
+        let prevSegTime = onset.timeMs;
+        let prevSegLane = headLane;
+        let prevSegSize = headSize;
+
+        const maxShift = options.difficulty === 'easy' ? 1.5 : 3.5;
+        const shiftDir = headLane > 0 ? -1 : 1;
+        const tailShift =
+          options.difficulty === 'easy' && Math.random() < 0.65
+            ? 0
+            : shiftDir * (1.5 + Math.floor(Math.random() * maxShift));
+        const finalTailLane = clampLaneForSize(headLane + tailShift, tailSize);
+
+        if (canBend) {
+          const midTime = Math.round(onset.timeMs + holdDur * 0.5);
+          const midSize = Math.round(((headSize + tailSize) * 0.5) * 2) / 2;
+          const bendOffset = (Math.random() < 0.5 ? -1 : 1) * (options.difficulty === 'expert' ? 2.5 : 1.5);
+          const midLane = clampLaneForSize((headLane + finalTailLane) * 0.5 + bendOffset, midSize);
+          const midId = `auto_sm_${idCounter++}`;
+
+          compactNotes.push({
+            id: midId,
+            timeMs: midTime,
+            lane: midLane,
+            size: midSize,
+            kind: isCrit ? 'critical_slide_tick' : 'slide_tick',
+          });
+          compactConnectors.push({
+            headId: prevSegId,
+            tailId: midId,
+            headTimeMs: prevSegTime,
+            tailTimeMs: midTime,
+            headLane: prevSegLane,
+            tailLane: midLane,
+            headSize: prevSegSize,
+            tailSize: midSize,
+            critical: isCrit,
+          });
+          prevSegId = midId;
+          prevSegTime = midTime;
+          prevSegLane = midLane;
+          prevSegSize = midSize;
+        } else if (holdDur >= 420) {
+          // Add intermediate slide tick diamond along straight/diagonal holds
+          const tickTime = Math.round(onset.timeMs + holdDur * 0.5);
+          const tickSize = Math.round(((headSize + tailSize) * 0.5) * 2) / 2;
+          const tickLane = clampLaneForSize((headLane + finalTailLane) * 0.5, tickSize);
+          compactNotes.push({
+            id: `auto_stk_${idCounter++}`,
+            timeMs: tickTime,
+            lane: tickLane,
+            size: tickSize,
+            kind: isCrit ? 'critical_slide_tick' : 'slide_tick',
+          });
+        }
+
+        const tailId = `auto_st_${idCounter++}`;
+        const endsWithFlick =
+          options.difficulty !== 'easy' &&
+          (onset.brightness > 0.45 || Math.random() < cfg.flickChance * 1.2);
+        const endKind: CompactChartNote['kind'] = endsWithFlick
+          ? isCrit
+            ? 'critical_slide_end_flick'
+            : 'slide_end_flick'
+          : isCrit
+            ? 'critical_slide_end'
+            : 'slide_end';
+        const flickDir =
+          endsWithFlick && Math.abs(finalTailLane - prevSegLane) > 0.75
+            ? finalTailLane > prevSegLane
+              ? 1
+              : -1
+            : 0;
+
         compactNotes.push({
           id: tailId,
           timeMs: tailTimeMs,
-          lane: tailLane,
-          size: noteSize,
-          kind:
-            options.difficulty !== 'easy' && onset.brightness > 0.52 && Math.random() < 0.4
-              ? 'flick'
-              : 'slide_end',
+          lane: finalTailLane,
+          size: tailSize,
+          kind: endKind,
+          flickDirection: flickDir,
         });
         compactConnectors.push({
-          headId,
+          headId: prevSegId,
           tailId,
-          headTimeMs: onset.timeMs,
+          headTimeMs: prevSegTime,
           tailTimeMs,
-          headLane: lane,
-          tailLane,
-          headSize: noteSize,
-          tailSize: noteSize,
+          headLane: prevSegLane,
+          tailLane: finalTailLane,
+          headSize: prevSegSize,
+          tailSize,
           critical: isCrit,
         });
         lastSlideEndMs = tailTimeMs;
@@ -385,16 +492,83 @@ export function analyzeAudioAndGenerateChart(
       }
     }
 
+    // 2. Gliding Slide-Drop Cascade ("滑動落下" — connected trace sweep + optional ending flick)
+    const canSlideDropCascade =
+      i + 2 < onsets.length &&
+      onsets[i + 1].timeMs - onset.timeMs <= Math.max(250, beatMs * 0.68) &&
+      onsets[i + 2].timeMs - onsets[i + 1].timeMs <= Math.max(250, beatMs * 0.68) &&
+      Math.random() < (options.difficulty === 'easy' ? 0.14 : 0.28);
+
+    if (canSlideDropCascade) {
+      const cascadeLen = Math.min(options.difficulty === 'expert' ? 5 : 4, onsets.length - i);
+      const sweepDir = lane >= 0 ? -1 : 1;
+      const cascadeSize = pickNoteSize(options.difficulty, 0.55, false);
+      const isCritRun = onset.strength > 0.78 && Math.random() < cfg.critChance * 1.4;
+      let runLane = clampLaneForSize(lane, cascadeSize);
+
+      // Lead-in tap or trace so player catches the glide naturally
+      compactNotes.push({
+        id: `auto_sd_${idCounter++}`,
+        timeMs: onset.timeMs,
+        lane: runLane,
+        size: cascadeSize,
+        kind: isCritRun ? 'critical_tap' : 'tap',
+        flickDirection: 0,
+      });
+
+      let consumedEndMs = onset.timeMs;
+      let prevCascadeIdx = i;
+      for (let stepIdx = 1; stepIdx < cascadeLen; stepIdx++) {
+        const stepOnset = onsets[i + stepIdx];
+        if (!stepOnset || stepOnset.timeMs - onsets[prevCascadeIdx].timeMs > Math.max(280, beatMs * 0.75)) {
+          break;
+        }
+        const nextSize = pickNoteSize(options.difficulty, stepOnset.strength, false);
+        runLane = clampLaneForSize(runLane + sweepDir * 1.5, nextSize);
+        const isLastStep = stepIdx === cascadeLen - 1;
+        const endFlick = isLastStep && options.difficulty !== 'easy' && Math.random() < 0.55;
+        compactNotes.push({
+          id: `auto_sd_${idCounter++}`,
+          timeMs: stepOnset.timeMs,
+          lane: runLane,
+          size: nextSize,
+          kind: endFlick
+            ? isCritRun
+              ? 'critical_flick'
+              : 'flick'
+            : isCritRun
+              ? 'critical_trace'
+              : 'trace',
+          flickDirection: endFlick ? sweepDir : 0,
+        });
+        consumedEndMs = stepOnset.timeMs;
+        prevCascadeIdx = i + stepIdx;
+      }
+      i = prevCascadeIdx;
+      lastSlideEndMs = Math.max(lastSlideEndMs, consumedEndMs - 80);
+      continue;
+    }
+
+    // 3. Standard / Critical / Varied-Width Tap, Trace, or Directional Flick
     const isBrightFlick =
-      onset.brightness > 0.54 && onset.strength > 0.62 && Math.random() < cfg.flickChance * 1.4;
-    const isCrit = !isBrightFlick && onset.strength > 0.78 && Math.random() < cfg.critChance;
+      onset.brightness > 0.50 && onset.strength > 0.58 && Math.random() < cfg.flickChance * 1.45;
+    const isMelodicTrace =
+      !isBrightFlick && onset.strength < 0.52 && Math.random() < (options.difficulty === 'easy' ? 0.12 : 0.22);
+    const isCrit = onset.strength > 0.78 && Math.random() < cfg.critChance;
     const kind: CompactChartNote['kind'] = isBrightFlick
       ? isCrit
         ? 'critical_flick'
         : 'flick'
-      : isCrit
-        ? 'critical_tap'
-        : 'tap';
+      : isMelodicTrace
+        ? isCrit
+          ? 'critical_trace'
+          : 'trace'
+        : isCrit
+          ? 'critical_tap'
+          : 'tap';
+
+    const flickDir =
+      isBrightFlick && Math.random() < 0.55 ? (lane >= 1.5 ? 1 : lane <= -1.5 ? -1 : 0) : 0;
 
     compactNotes.push({
       id: `auto_n_${idCounter++}`,
@@ -402,23 +576,55 @@ export function analyzeAudioAndGenerateChart(
       lane,
       size: noteSize,
       kind,
-      flickDirection: 0,
+      flickDirection: flickDir,
     });
 
-    // Strong transient -> double chord on opposite side of stage
-    if (onset.strength > 0.82 && Math.random() < cfg.chordChance) {
-      const oppLane = lane <= 0 ? Math.min(5, lane + 4) : Math.max(-5, lane - 4);
-      compactNotes.push({
-        id: `auto_n_${idCounter++}`,
-        timeMs: onset.timeMs,
-        lane: oppLane,
-        size: noteSize,
-        kind: Math.random() < 0.35 ? 'critical_tap' : 'tap',
-      });
+    // Strong transient -> double chord with contrasting width on opposite side of stage
+    if (onset.strength > 0.80 && Math.random() < cfg.chordChance) {
+      const chordSize = pickNoteSize(options.difficulty, onset.strength, true);
+      const rawOpp = lane <= 0 ? lane + 4.5 : lane - 4.5;
+      const oppLane = clampLaneForSize(rawOpp, chordSize);
+      if (Math.abs(oppLane - lane) >= noteSize + chordSize + 0.5) {
+        compactNotes.push({
+          id: `auto_n_${idCounter++}`,
+          timeMs: onset.timeMs,
+          lane: oppLane,
+          size: chordSize,
+          kind:
+            options.difficulty !== 'easy' && Math.random() < 0.22
+              ? 'flick'
+              : Math.random() < 0.35
+                ? 'critical_tap'
+                : 'tap',
+          flickDirection: 0,
+        });
+      }
     }
   }
 
   compactNotes.sort((a, b) => a.timeMs - b.timeMs);
+
+  const sekaiSimLines: ParsedSekaiChart['simLines'] = [];
+  for (let i = 0; i < compactNotes.length; i++) {
+    const group: CompactChartNote[] = [compactNotes[i]];
+    let j = i + 1;
+    while (j < compactNotes.length && Math.abs(compactNotes[j].timeMs - compactNotes[i].timeMs) <= 2) {
+      group.push(compactNotes[j]);
+      j++;
+    }
+    if (group.length >= 2) {
+      const minLeft = Math.min(...group.map((n) => n.lane));
+      const maxRight = Math.max(...group.map((n) => n.lane));
+      if (maxRight - minLeft > 0.2) {
+        sekaiSimLines.push({
+          timeMs: compactNotes[i].timeMs,
+          leftEdge: minLeft,
+          rightEdge: maxRight,
+        });
+      }
+      i = j - 1;
+    }
+  }
 
   const sekaiChart: ParsedSekaiChart = {
     bgmOffsetMs: 0,
@@ -431,14 +637,20 @@ export function analyzeAudioAndGenerateChart(
       lane: n.lane,
       size: n.size,
       kind: n.kind,
-      critical: n.kind === 'critical_tap' || n.kind === 'critical_flick',
+      critical: n.kind.startsWith('critical_'),
       flickDirection: n.flickDirection ?? 0,
+      isHead: n.kind === 'slide_start' || n.kind === 'critical_slide_start',
+      isTail:
+        n.kind === 'slide_end' ||
+        n.kind === 'critical_slide_end' ||
+        n.kind === 'slide_end_flick' ||
+        n.kind === 'critical_slide_end_flick',
     })),
     connectors: compactConnectors.map((c) => ({
       ...c,
       ease: 'linear',
     })),
-    simLines: [],
+    simLines: sekaiSimLines,
   };
 
   // Build osu! Standard hitObjects from the same musical onsets

@@ -227,6 +227,15 @@ export function parseSonolusLevelData(rawData: SonolusLevelData): ParsedSekaiCha
     attachTailRef?: string;
   }> = [];
 
+  // Build connector lookup first so attached ticks can resolve either Note or Connector refs
+  const connectorEntityByRef = new Map<string, SonolusEntity>();
+  entities.forEach((e, idx) => {
+    if (e.archetype === 'Connector' || e.archetype.includes('SlideConnector')) {
+      if (e.name) connectorEntityByRef.set(e.name, e);
+      connectorEntityByRef.set(String(idx), e);
+    }
+  });
+
   entities.forEach((e, idx) => {
     const mapped = mapArchetypeToKind(e.archetype);
     if (!mapped) return;
@@ -239,7 +248,13 @@ export function parseSonolusLevelData(rawData: SonolusLevelData): ParsedSekaiCha
     const direction = getVal(e, 'direction', 0);
     const easeVal = getVal(e, 'connectorEase', 1);
     const segmentKind = getVal(e, 'segmentKind', 0);
-    const isAttached = getVal(e, 'isAttached', 0) === 1;
+    const archLower = e.archetype.toLowerCase();
+    const attachHeadRef = getRef(e, 'attachHead');
+    const attachTailRef = getRef(e, 'attachTail');
+    const isAttached =
+      getVal(e, 'isAttached', 0) === 1 ||
+      archLower.includes('attached') ||
+      Boolean(attachHeadRef && attachTailRef);
 
     const timeMs = beatToMs(beat);
     const id = e.name || `idx_${idx}`;
@@ -262,8 +277,8 @@ export function parseSonolusLevelData(rawData: SonolusLevelData): ParsedSekaiCha
     if (isAttached && !mapped.isHidden) {
       attachedMeta.push({
         note,
-        attachHeadRef: getRef(e, 'attachHead'),
-        attachTailRef: getRef(e, 'attachTail'),
+        attachHeadRef,
+        attachTailRef,
       });
     }
 
@@ -282,9 +297,19 @@ export function parseSonolusLevelData(rawData: SonolusLevelData): ParsedSekaiCha
 
   // 3. Resolve attached tick coordinates & Connectors
   for (const item of attachedMeta) {
-    if (!item.attachHeadRef || !item.attachTailRef) continue;
-    const headEntry = noteByRef.get(item.attachHeadRef);
-    const tailEntry = noteByRef.get(item.attachTailRef);
+    let headEntry = item.attachHeadRef ? noteByRef.get(item.attachHeadRef) : undefined;
+    let tailEntry = item.attachTailRef ? noteByRef.get(item.attachTailRef) : undefined;
+    if ((!headEntry || !tailEntry) && item.attachHeadRef) {
+      const connEnt = connectorEntityByRef.get(item.attachHeadRef);
+      if (connEnt) {
+        const ch = getRef(connEnt, 'head') || getRef(connEnt, 'start');
+        const ct = getRef(connEnt, 'tail') || getRef(connEnt, 'end');
+        if (ch && ct) {
+          headEntry = noteByRef.get(ch);
+          tailEntry = noteByRef.get(ct);
+        }
+      }
+    }
     if (!headEntry || !tailEntry) continue;
     const span = tailEntry.note.beat - headEntry.note.beat;
     const rawFrac = span > 1e-6 ? (item.note.beat - headEntry.note.beat) / span : 0;
@@ -526,10 +551,18 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
   const keyFor = (measure: number, frac: number, centerLane: number, size: number) =>
     `${measure}_${Math.round(frac * 19200)}_${Math.round(centerLane * 2)}_${Math.round(size * 2)}`;
 
-  // Collect modifiers: directional flicks & critical taps
+  // Collect modifiers: directional flicks, ease, and type=1 tap overlays (exact + fuzzy list)
+  interface SusType1Token {
+    key: string;
+    timeMs: number;
+    lane: number;
+    size: number;
+    kind: number;
+  }
   const flickMap = new Map<string, number>();
   const easeMap = new Map<string, 'linear' | 'in' | 'out' | 'inOut'>();
   const tapOverlay = new Map<string, { kind: number }>();
+  const type1TokensByTime: SusType1Token[] = [];
 
   for (const ev of events) {
     if (ev.lane < 2 || ev.lane > 13) continue;
@@ -542,6 +575,7 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
       const nType = parseInt(token[0], 36);
       const width = Math.max(1, parseInt(token[1], 36) || 2);
       const frac = i / pairs;
+      const timeMs = measureFracToMs(ev.measure, frac);
       const centerLane = ev.lane - 2 - 6 + width / 2;
       const size = width / 2;
       const k = keyFor(ev.measure, frac, centerLane, size);
@@ -555,6 +589,7 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
         else if (nType === 5) easeMap.set(k, 'inOut');
       } else if (ev.type === '1') {
         tapOverlay.set(k, { kind: nType });
+        type1TokensByTime.push({ key: k, timeMs, lane: centerLane, size, kind: nType });
       }
     }
   }
@@ -570,6 +605,7 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
 
   const slideChannels = new Map<string, SlidePoint[]>();
   const consumedKeys = new Set<string>();
+  const playableSlideVertices: SlidePoint[] = [];
   const notes: SekaiNote[] = [];
   const connectors: SekaiConnector[] = [];
   let idCounter = 0;
@@ -596,17 +632,34 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
       const size = width / 2;
       const k = keyFor(ev.measure, frac, centerLane, size);
 
-      list.push({
+      const pt: SlidePoint = {
         nType,
         timeMs,
         lane: centerLane,
         size,
         key: k,
         isGuide: ev.type === '9',
-      });
+      };
+      list.push(pt);
+      if (!pt.isGuide) {
+        playableSlideVertices.push(pt);
+      }
     }
     slideChannels.set(chanKey, list);
   }
+
+  const findMatchingType1Overlay = (pt: SlidePoint): SusType1Token | undefined => {
+    const exact = tapOverlay.get(pt.key);
+    if (exact) {
+      return { key: pt.key, timeMs: pt.timeMs, lane: pt.lane, size: pt.size, kind: exact.kind };
+    }
+    for (const tok of type1TokensByTime) {
+      if (Math.abs(tok.timeMs - pt.timeMs) <= 2.5 && Math.abs(tok.lane - pt.lane) <= 0.1) {
+        return tok;
+      }
+    }
+    return undefined;
+  };
 
   // Build slides and connectors per channel.
   // When a chain ends (2) and another starts (1) at the same timestamp on the same channel,
@@ -623,8 +676,8 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
     let activeChain: { pt: SlidePoint; id: string; critical: boolean }[] = [];
 
     for (const pt of pts) {
-      const overlay = tapOverlay.get(pt.key);
-      const isCrit = overlay?.kind === 2;
+      const overlay = findMatchingType1Overlay(pt);
+      const isCrit = overlay?.kind === 2 || overlay?.kind === 6;
       const flickDir = flickMap.get(pt.key);
       const hasFlick = flickDir !== undefined;
       const isTrace = overlay?.kind === 5 || overlay?.kind === 6;
@@ -632,6 +685,7 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
       // Consume type=1 mirror anchors placed by SUS exporters on playable slide vertices (including nType=5 curve points!)
       if (!pt.isGuide && (pt.nType !== 5 || (!hasFlick && !isTrace))) {
         consumedKeys.add(pt.key);
+        if (overlay) consumedKeys.add(overlay.key);
       }
 
       if (pt.nType === 1) {
@@ -728,6 +782,41 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
     }
   }
 
+  const playableConnectors = connectors.filter((c) => !c.isGuide);
+  const evalConnEase = (t: number, ease: 'linear' | 'in' | 'out' | 'inOut') => {
+    const x = Math.max(0, Math.min(1, t));
+    if (ease === 'in') return x * x;
+    if (ease === 'out') return 1 - (1 - x) * (1 - x);
+    if (ease === 'inOut') return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
+    return x;
+  };
+  const overlapsPlayableSlideAt = (timeMs: number, centerLane: number, size: number) => {
+    for (const pt of playableSlideVertices) {
+      if (
+        Math.abs(pt.timeMs - timeMs) <= 2.5 &&
+        centerLane + size > pt.lane - pt.size + 0.05 &&
+        centerLane - size < pt.lane + pt.size - 0.05
+      ) {
+        return true;
+      }
+    }
+    for (const c of playableConnectors) {
+      if (timeMs > c.headTimeMs + 3 && timeMs < c.tailTimeMs - 3) {
+        const span = Math.max(1, c.tailTimeMs - c.headTimeMs);
+        const eased = evalConnEase((timeMs - c.headTimeMs) / span, c.ease);
+        const cLane = c.headLane + (c.tailLane - c.headLane) * eased;
+        const cSize = c.headSize + (c.tailSize - c.headSize) * eased;
+        if (
+          centerLane + size > cLane - cSize + 0.15 &&
+          centerLane - size < cLane + cSize - 0.15
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   // Add standalone tap / flick / critical / trace notes
   for (const ev of events) {
     if (ev.type !== '1') continue;
@@ -752,10 +841,15 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
       if (consumedKeys.has(k)) continue;
       consumedKeys.add(k);
 
-      const isCrit = nType === 2;
+      const isCrit = nType === 2 || nType === 6;
       const isTrace = nType === 5 || nType === 6;
       const flickDir = flickMap.get(k);
       const hasFlick = flickDir !== undefined;
+
+      // Skip stray non-flick/non-trace type=1 overlay markers duplicated onto active slides
+      if (!hasFlick && !isTrace && overlapsPlayableSlideAt(timeMs, centerLane, size)) {
+        continue;
+      }
 
       let kind: SekaiNoteKind = 'tap';
       if (isTrace && !hasFlick) {

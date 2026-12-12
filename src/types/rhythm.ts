@@ -371,7 +371,7 @@ export interface CompactChartNote {
   lane: number; // Sekai: -6..+6; Osu: 0..512
   y?: number; // Osu: 0..384
   size: number;
-  kind: 'tap' | 'critical_tap' | 'flick' | 'critical_flick' | 'slide_start' | 'slide_end' | 'trace';
+  kind: SekaiNoteKind;
   flickDirection?: number;
 }
 
@@ -385,6 +385,32 @@ export interface CompactChartConnector {
   headSize: number;
   tailSize: number;
   critical: boolean;
+}
+
+export type LocalChartFormat = 'compact' | 'osu_raw' | 'sus_raw' | 'sonolus_raw';
+
+export interface LocalChartRecord {
+  id: string;
+  songKey: string;
+  source: 'imported' | 'custom' | 'generated';
+  engine: LibraryEngine;
+  title: string;
+  artist: string;
+  difficultyLabel: string;
+  rating: number;
+  bpm: number;
+  coverUrl: string;
+  durationMs: number;
+  audioKey?: string;
+  audioUrl?: string;
+  osuSetId?: string;
+  osuAudioFilename?: string;
+  format: LocalChartFormat;
+  notes?: CompactChartNote[];
+  connectors?: CompactChartConnector[];
+  rawText?: string;
+  bgmOffsetSec?: number;
+  createdAt: number;
 }
 
 export interface CommunityChartDoc {

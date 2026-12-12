@@ -27,10 +27,18 @@ import {
   analyzeAudioAndGenerateChart,
   type AutoChartDifficulty,
 } from '../utils/autoChartGenerator';
+import {
+  blobToPersistableDataUrl,
+  saveLocalAudioBlob,
+  saveLocalChartRecord,
+  saveLocalChartRecords,
+} from '../utils/localChartsDb';
+import type { LocalChartRecord } from '../types/rhythm';
 
 interface LocalImportModalProps {
   skinUi?: SkinUiTheme;
   onClose: () => void;
+  onSavedToLocal?: (records: LocalChartRecord[]) => void;
   onPlayOsu: (beatmap: ParsedOsuBeatmap, audioBuffer: AudioBuffer, coverUrl: string) => void;
   onPlaySekai: (
     chart: ParsedSekaiChart,
@@ -52,6 +60,7 @@ interface LocalImportModalProps {
 export const LocalImportModal: React.FC<LocalImportModalProps> = ({
   skinUi,
   onClose,
+  onSavedToLocal,
   onPlayOsu,
   onPlaySekai,
   onOpenEditor,
@@ -77,6 +86,7 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [sekaiBgUrl, setSekaiBgUrl] = useState<string>('');
 
+  const [sekaiBgFile, setSekaiBgFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -98,6 +108,7 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
       setCustomBgFile(file);
       setCustomBgUrl(url);
     } else {
+      setSekaiBgFile(file);
       setSekaiBgUrl(url);
     }
   };
@@ -114,12 +125,13 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
     }
   };
 
-  const decodeCustomAudio = async (): Promise<AudioBuffer> => {
+  const decodeCustomAudio = async (): Promise<{ buffer: AudioBuffer; raw: ArrayBuffer }> => {
     if (!customAudioFile) {
       throw new Error('請先選擇歌曲音訊檔 (.mp3 / .ogg / .wav / .m4a)');
     }
     const raw = await customAudioFile.arrayBuffer();
-    return rhythmAudio.decodeAudio(raw);
+    const buffer = await rhythmAudio.decodeAudio(raw.slice(0));
+    return { buffer, raw };
   };
 
   const handleAutoPlay = async () => {
@@ -127,18 +139,43 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
       setLoading(true);
       setError('');
       setAnalyzingMsg('正在解碼音訊...');
-      const audioBuffer = await decodeCustomAudio();
+      const { buffer: audioBuffer, raw: rawAudio } = await decodeCustomAudio();
       setAnalyzingMsg('正在分析音軌節拍與重拍強弱...');
       const title = customTitle.trim() || customAudioFile?.name.replace(/\.[^/.]+$/, '') || '自訂曲目';
       const artist = customArtist.trim() || '本地音樂';
+      const persistCover = customBgFile ? await blobToPersistableDataUrl(customBgFile) : customBgUrl;
 
       const generated = analyzeAudioAndGenerateChart(audioBuffer, {
         engine: customEngine,
         difficulty: autoDiff,
         title,
         artist,
-        coverUrl: customBgUrl,
+        coverUrl: persistCover,
       });
+
+      const songKey = `local_song_${title.toLowerCase().replace(/\s+/g, '_')}_${Math.round(audioBuffer.duration)}`;
+      const audioKey = `audio_${songKey}`;
+      await saveLocalAudioBlob(audioKey, rawAudio, customAudioFile?.type || 'audio/mpeg');
+      const rec: LocalChartRecord = {
+        id: `local_${Date.now()}_${autoDiff}`,
+        songKey,
+        source: 'generated',
+        engine: customEngine,
+        title,
+        artist,
+        difficultyLabel: generated.difficultyLabel,
+        rating: generated.rating,
+        bpm: generated.bpm,
+        coverUrl: persistCover,
+        durationMs: Math.round(audioBuffer.duration * 1000),
+        audioKey,
+        format: 'compact',
+        notes: generated.notes,
+        connectors: generated.connectors,
+        createdAt: Date.now(),
+      };
+      await saveLocalChartRecord(rec);
+      onSavedToLocal?.([rec]);
 
       if (customEngine === 'sekai') {
         onPlaySekai(
@@ -147,11 +184,66 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
           title,
           artist,
           generated.difficultyLabel,
-          customBgUrl
+          persistCover || customBgUrl
         );
       } else {
-        onPlayOsu(generated.osuBeatmap, audioBuffer, customBgUrl);
+        onPlayOsu(generated.osuBeatmap, audioBuffer, persistCover || customBgUrl);
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+      setAnalyzingMsg('');
+    }
+  };
+
+  const handleAutoGenerateAllToLibrary = async () => {
+    try {
+      setLoading(true);
+      setError('');
+      setAnalyzingMsg('正在解碼音訊並儲存歌曲...');
+      const { buffer: audioBuffer, raw: rawAudio } = await decodeCustomAudio();
+      const title = customTitle.trim() || customAudioFile?.name.replace(/\.[^/.]+$/, '') || '自訂曲目';
+      const artist = customArtist.trim() || '本地音樂';
+      const persistCover = customBgFile ? await blobToPersistableDataUrl(customBgFile) : customBgUrl;
+
+      const songKey = `local_song_${title.toLowerCase().replace(/\s+/g, '_')}_${Math.round(audioBuffer.duration)}`;
+      const audioKey = `audio_${songKey}`;
+      await saveLocalAudioBlob(audioKey, rawAudio, customAudioFile?.type || 'audio/mpeg');
+
+      const diffs: AutoChartDifficulty[] = ['easy', 'normal', 'hard', 'expert'];
+      const records: LocalChartRecord[] = [];
+      for (const d of diffs) {
+        setAnalyzingMsg(`正在生成 ${d.toUpperCase()} 難度譜面...`);
+        const generated = analyzeAudioAndGenerateChart(audioBuffer, {
+          engine: customEngine,
+          difficulty: d,
+          title,
+          artist,
+          coverUrl: persistCover,
+        });
+        records.push({
+          id: `local_${songKey}_${customEngine}_${d}`,
+          songKey,
+          source: 'generated',
+          engine: customEngine,
+          title,
+          artist,
+          difficultyLabel: generated.difficultyLabel,
+          rating: generated.rating,
+          bpm: generated.bpm,
+          coverUrl: persistCover,
+          durationMs: Math.round(audioBuffer.duration * 1000),
+          audioKey,
+          format: 'compact',
+          notes: generated.notes,
+          connectors: generated.connectors,
+          createdAt: Date.now() + diffs.indexOf(d),
+        });
+      }
+      await saveLocalChartRecords(records);
+      onSavedToLocal?.(records);
+      onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -165,7 +257,7 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
       setLoading(true);
       setError('');
       setAnalyzingMsg(autoGenerateFirst ? '正在分析節拍並生成初始譜面...' : '正在載入音訊進編輯器...');
-      const audioBuffer = await decodeCustomAudio();
+      const { buffer: audioBuffer } = await decodeCustomAudio();
       const title = customTitle.trim() || customAudioFile?.name.replace(/\.[^/.]+$/, '') || '自訂曲目';
       const artist = customArtist.trim() || '本地音樂';
 
@@ -216,7 +308,7 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
       const buf = await file.arrayBuffer();
       const zip = await JSZip.loadAsync(buf);
       const fileMap = new Map<string, ArrayBuffer>();
-      const diffs: { name: string; parsed: ParsedOsuBeatmap }[] = [];
+      const diffs: { name: string; parsed: ParsedOsuBeatmap; rawText: string }[] = [];
 
       for (const entry of Object.values(zip.files)) {
         if (entry.dir) continue;
@@ -224,7 +316,7 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
         fileMap.set(entry.name.toLowerCase(), arrBuf);
         if (entry.name.toLowerCase().endsWith('.osu')) {
           const text = new TextDecoder('utf-8').decode(arrBuf);
-          diffs.push({ name: entry.name, parsed: parseOsuBeatmap(text) });
+          diffs.push({ name: entry.name, parsed: parseOsuBeatmap(text), rawText: text });
         }
       }
 
@@ -233,6 +325,48 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
       }
       setOszFiles(fileMap);
       setOszDiffs(diffs);
+
+      // Persist all difficulties from this .osz into IndexedDB 匯入/自製 category
+      try {
+        const firstDiff = diffs[0].parsed;
+        const audioRaw = fileMap.get(firstDiff.audioFilename.toLowerCase());
+        if (audioRaw) {
+          const songKey = `osz_${file.name.toLowerCase().replace(/\W+/g, '_')}`;
+          const audioKey = `audio_${songKey}`;
+          await saveLocalAudioBlob(audioKey, audioRaw, 'audio/mpeg');
+          let persistCover = '';
+          if (firstDiff.backgroundFilename) {
+            const bgRaw = fileMap.get(firstDiff.backgroundFilename.toLowerCase());
+            if (bgRaw) {
+              persistCover = await blobToPersistableDataUrl(new Blob([bgRaw]));
+            }
+          }
+          const records: LocalChartRecord[] = diffs.map((d, idx) => ({
+            id: `${songKey}_${idx}_${d.name.replace(/\W+/g, '_')}`,
+            songKey,
+            source: 'imported',
+            engine: 'osu',
+            title: d.parsed.title || file.name.replace(/\.osz$/i, ''),
+            artist: d.parsed.artist || '本地匯入',
+            difficultyLabel: d.parsed.version || `Diff ${idx + 1}`,
+            rating: Math.round((d.parsed.ar + d.parsed.od) * 1.4),
+            bpm:
+              d.parsed.timingPoints[0]?.beatLength > 0
+                ? Math.round(60000 / d.parsed.timingPoints[0].beatLength)
+                : 120,
+            coverUrl: persistCover,
+            durationMs: d.parsed.durationMs,
+            audioKey,
+            format: 'osu_raw',
+            rawText: d.rawText,
+            createdAt: Date.now() + idx,
+          }));
+          await saveLocalChartRecords(records);
+          onSavedToLocal?.(records);
+        }
+      } catch {
+        // non-fatal IndexedDB persistence fallback
+      }
     } catch (err) {
       setError(String(err));
     } finally {
@@ -249,7 +383,7 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
       if (!audioBufRaw) {
         throw new Error(`找不到音訊檔：${diff.audioFilename}`);
       }
-      const audioBuffer = await rhythmAudio.decodeAudio(audioBufRaw);
+      const audioBuffer = await rhythmAudio.decodeAudio(audioBufRaw.slice(0));
       let coverUrl = '';
       if (diff.backgroundFilename) {
         const bgRaw = oszFiles.get(diff.backgroundFilename.toLowerCase());
@@ -274,8 +408,9 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
       setLoading(true);
       setError('');
       const text = await chartFile.text();
+      const isJson = chartFile.name.toLowerCase().endsWith('.json');
       let parsed: ParsedSekaiChart;
-      if (chartFile.name.toLowerCase().endsWith('.json')) {
+      if (isJson) {
         let jsonData: Parameters<typeof parseSonolusLevelData>[0];
         try {
           jsonData = JSON.parse(text) as Parameters<typeof parseSonolusLevelData>[0];
@@ -287,9 +422,38 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
         parsed = parseSusChart(text);
       }
       const audioBufRaw = await audioFile.arrayBuffer();
-      const audioBuffer = await rhythmAudio.decodeAudio(audioBufRaw);
+      const audioBuffer = await rhythmAudio.decodeAudio(audioBufRaw.slice(0));
       const baseTitle = chartFile.name.replace(/\.(sus|json)$/i, '');
-      onPlaySekai(parsed, audioBuffer, baseTitle, '本地匯入譜面', 'CUSTOM', sekaiBgUrl);
+      const persistCover = sekaiBgFile ? await blobToPersistableDataUrl(sekaiBgFile) : sekaiBgUrl;
+
+      try {
+        const songKey = `sekai_local_${baseTitle.toLowerCase().replace(/\W+/g, '_')}`;
+        const audioKey = `audio_${songKey}`;
+        await saveLocalAudioBlob(audioKey, audioBufRaw, audioFile.type || 'audio/mpeg');
+        const rec: LocalChartRecord = {
+          id: `${songKey}_${Date.now()}`,
+          songKey,
+          source: 'imported',
+          engine: 'sekai',
+          title: baseTitle,
+          artist: '本地匯入譜面',
+          difficultyLabel: 'IMPORTED',
+          rating: Math.max(10, Math.min(36, Math.round(parsed.notes.length / Math.max(1, audioBuffer.duration) * 3.2))),
+          bpm: parsed.bpm || 120,
+          coverUrl: persistCover,
+          durationMs: parsed.durationMs,
+          audioKey,
+          format: isJson ? 'sonolus_raw' : 'sus_raw',
+          rawText: text,
+          createdAt: Date.now(),
+        };
+        await saveLocalChartRecord(rec);
+        onSavedToLocal?.([rec]);
+      } catch {
+        // ignore IDB error
+      }
+
+      onPlaySekai(parsed, audioBuffer, baseTitle, '本地匯入譜面', 'CUSTOM', persistCover || sekaiBgUrl);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -551,7 +715,7 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
                   ) : (
                     <Play className="w-3.5 h-3.5 fill-current" />
                   )}
-                  自動生譜並直接開打
+                  生成 {autoDiff.toUpperCase()} 並開打
                 </button>
                 <button
                   type="button"
@@ -564,6 +728,20 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
                   生譜後進編輯器微調
                 </button>
               </div>
+              <button
+                type="button"
+                disabled={loading || !customAudioFile}
+                onClick={() => void handleAutoGenerateAllToLibrary()}
+                style={{
+                  borderRadius: btnRadius,
+                  borderColor: `${accentPrimary}66`,
+                  backgroundColor: `${accentPrimary}18`,
+                }}
+                className="native-tap w-full h-9 border disabled:opacity-45 text-xs font-bold text-white flex items-center justify-center gap-1.5 hover:brightness-110 transition-all"
+              >
+                <Wand2 className="w-3.5 h-3.5" style={{ color: accentPrimary }} />
+                一鍵生成 4 種難度 (EASY~EXPERT) 並收錄至「匯入/自製」
+              </button>
             </div>
 
             {/* Option B: Manual Chart Creation */}
