@@ -356,6 +356,7 @@ export interface EditorSongSource {
   audioSourceUrl: string;
   osuSetId?: string;
   osuAudioFilename?: string;
+  isLocalAudio?: boolean;
 }
 
 export interface CompactChartNote {

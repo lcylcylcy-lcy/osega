@@ -13,7 +13,7 @@ import {
   pointOnPolyline,
 } from '../utils/osuParser';
 import { rhythmAudio } from '../utils/soundFx';
-import { getSkinConfig } from '../utils/skins';
+import { getSkinConfig, getSkinUiTheme } from '../utils/skins';
 import {
   renderBurstsAndParticles,
   spawnHitEffect,
@@ -941,8 +941,9 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
           ? customSkinImgsRef.current.background
           : bgImgRef.current;
 
+      const osuSkinUi = getSkinUiTheme(skin);
       const bgId = activeBgImg ? `${activeBgImg.src}:${activeBgImg.naturalWidth}` : 'none';
-      const bgCacheKey = `${w}x${h}|${bgId}|${activeMods.bgDim}`;
+      const bgCacheKey = `${w}x${h}|${bgId}|${activeMods.bgDim}|${osuSkinUi.bgBase}|${skin.themeStyle}`;
       if (!bgCacheCanvasRef.current) {
         bgCacheCanvasRef.current = document.createElement('canvas');
       }
@@ -953,7 +954,7 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
         bgCacheKeyRef.current = bgCacheKey;
         const bctx = bgCache.getContext('2d', { alpha: false });
         if (bctx) {
-          bctx.fillStyle = '#090B10';
+          bctx.fillStyle = osuSkinUi.bgBase;
           bctx.fillRect(0, 0, w, h);
           if (activeBgImg && activeBgImg.width > 0 && activeBgImg.height > 0) {
             const img = activeBgImg;
@@ -1364,8 +1365,13 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
     };
   }, []);
 
+  const osuUiTheme = getSkinUiTheme(getSkinConfig(mods.skinId));
+
   return (
-    <div className="fixed-app-screen z-50 bg-[#090B10] flex flex-col select-none touch-canvas">
+    <div
+      className="fixed-app-screen z-50 flex flex-col select-none touch-canvas"
+      style={{ backgroundColor: osuUiTheme.bgBase }}
+    >
       <div className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between hud-safe py-2.5 sm:px-4 sm:py-3 pointer-events-none">
         <div className="flex items-center gap-4">
           <div className="w-28 sm:w-44 h-2.5 bg-white/10 rounded-full overflow-hidden border border-white/10">
@@ -1426,7 +1432,14 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
           onPointerDown={handleUnlockAudio}
           className="absolute inset-0 z-30 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4 cursor-pointer"
         >
-          <div className="bg-[#131722]/95 border border-pink-400/50 rounded-2xl px-6 py-4 text-center space-y-1.5 shadow-2xl">
+          <div
+            style={{
+              backgroundColor: osuUiTheme.surfaceElevated,
+              borderColor: osuUiTheme.accentSecondary,
+              borderRadius: osuUiTheme.radiusCard,
+            }}
+            className="border px-6 py-4 text-center space-y-1.5 shadow-2xl"
+          >
             <div className="text-sm font-bold text-white">點擊螢幕啟動音訊同步</div>
             <div className="text-xs text-slate-400">確保音軌與譜面零誤差同時播放</div>
           </div>
@@ -1435,12 +1448,25 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
 
       {resumeCountdown !== null && (
         <div className="absolute inset-0 z-40 bg-black/45 flex flex-col items-center justify-center pointer-events-none select-none">
-          <div className="w-28 h-28 rounded-full border-2 border-pink-400/75 bg-[#131722]/85 flex items-center justify-center shadow-[0_0_40px_rgba(236,72,153,0.35)]">
-            <span className="font-display text-6xl font-black text-pink-300 tabular-nums">
+          <div
+            style={{
+              backgroundColor: osuUiTheme.surfaceElevated,
+              borderColor: osuUiTheme.accentSecondary,
+              boxShadow: `0 0 40px ${osuUiTheme.cdGlowColor}`,
+            }}
+            className="w-28 h-28 rounded-full border-2 flex items-center justify-center"
+          >
+            <span
+              className="font-display text-6xl font-black tabular-nums"
+              style={{ color: osuUiTheme.accentSecondary }}
+            >
               {resumeCountdown}
             </span>
           </div>
-          <span className="mt-3 text-xs font-semibold tracking-widest text-pink-200/90">
+          <span
+            className="mt-3 text-xs font-semibold tracking-widest"
+            style={{ color: osuUiTheme.accentSecondary }}
+          >
             準備繼續遊玩
           </span>
         </div>

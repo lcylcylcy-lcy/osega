@@ -52,13 +52,13 @@ export const NOTE_SKINS: NoteSkinConfig[] = [
     themeStyle: 'classic',
     bgMode: 'follow_song',
     ui: {
-      bgBase: '#07080C',
+      bgBase: '#05080D',
       bgGradient:
-        'radial-gradient(circle at 12% 18%, rgba(20, 184, 166, 0.16) 0%, rgba(7, 8, 12, 0) 48%), radial-gradient(circle at 88% 82%, rgba(236, 72, 153, 0.12) 0%, rgba(7, 8, 12, 0) 52%), #07080C',
-      headerBg: 'rgba(10, 12, 18, 0.86)',
-      surfaceBg: 'rgba(255, 255, 255, 0.045)',
-      surfaceElevated: 'rgba(17, 25, 38, 0.92)',
-      borderColor: 'rgba(255, 255, 255, 0.09)',
+        'radial-gradient(circle at 12% 18%, rgba(20, 184, 166, 0.22) 0%, rgba(5, 8, 13, 0) 52%), radial-gradient(circle at 88% 82%, rgba(236, 72, 153, 0.18) 0%, rgba(5, 8, 13, 0) 54%), linear-gradient(165deg, #070D14 0%, #05060A 100%)',
+      headerBg: 'rgba(8, 12, 18, 0.88)',
+      surfaceBg: 'rgba(20, 184, 166, 0.05)',
+      surfaceElevated: 'rgba(13, 21, 32, 0.94)',
+      borderColor: 'rgba(45, 212, 191, 0.16)',
       accentPrimary: '#2DD4BF',
       accentSecondary: '#F472B6',
       accentOnPrimary: '#042F2E',
@@ -144,13 +144,13 @@ export const NOTE_SKINS: NoteSkinConfig[] = [
     themeStyle: 'sakura',
     bgMode: 'follow_song',
     ui: {
-      bgBase: '#130912',
+      bgBase: '#140812',
       bgGradient:
-        'radial-gradient(circle at 18% 22%, rgba(244, 114, 182, 0.24) 0%, rgba(19, 9, 18, 0) 52%), radial-gradient(circle at 86% 78%, rgba(251, 191, 36, 0.11) 0%, rgba(19, 9, 18, 0) 54%), linear-gradient(160deg, #1A0D18 0%, #100810 100%)',
-      headerBg: 'rgba(26, 12, 24, 0.86)',
-      surfaceBg: 'rgba(251, 113, 133, 0.08)',
-      surfaceElevated: 'rgba(43, 18, 38, 0.92)',
-      borderColor: 'rgba(253, 164, 175, 0.22)',
+        'radial-gradient(circle at 18% 20%, rgba(251, 113, 133, 0.30) 0%, rgba(20, 8, 18, 0) 54%), radial-gradient(circle at 86% 80%, rgba(236, 72, 153, 0.22) 0%, rgba(20, 8, 18, 0) 56%), linear-gradient(160deg, #1E0B1A 0%, #0E050D 100%)',
+      headerBg: 'rgba(24, 10, 21, 0.90)',
+      surfaceBg: 'rgba(251, 113, 133, 0.085)',
+      surfaceElevated: 'rgba(38, 14, 34, 0.94)',
+      borderColor: 'rgba(253, 164, 175, 0.24)',
       accentPrimary: '#FB7185',
       accentSecondary: '#FBBF24',
       accentOnPrimary: '#FFF1F2',
@@ -190,12 +190,12 @@ export const NOTE_SKINS: NoteSkinConfig[] = [
     themeStyle: 'cyber',
     bgMode: 'follow_song',
     ui: {
-      bgBase: '#070615',
+      bgBase: '#07051A',
       bgGradient:
-        'radial-gradient(circle at 14% 25%, rgba(56, 189, 248, 0.22) 0%, rgba(7, 6, 21, 0) 50%), radial-gradient(circle at 86% 75%, rgba(168, 85, 247, 0.22) 0%, rgba(7, 6, 21, 0) 50%), linear-gradient(155deg, #0D0824 0%, #050914 100%)',
-      headerBg: 'rgba(11, 8, 28, 0.88)',
-      surfaceBg: 'rgba(56, 189, 248, 0.065)',
-      surfaceElevated: 'rgba(17, 15, 42, 0.92)',
+        'radial-gradient(circle at 14% 25%, rgba(56, 189, 248, 0.28) 0%, rgba(7, 5, 26, 0) 52%), radial-gradient(circle at 86% 75%, rgba(168, 85, 247, 0.28) 0%, rgba(7, 5, 26, 0) 54%), linear-gradient(155deg, #0E0929 0%, #050814 100%)',
+      headerBg: 'rgba(10, 7, 28, 0.90)',
+      surfaceBg: 'rgba(56, 189, 248, 0.07)',
+      surfaceElevated: 'rgba(16, 13, 42, 0.94)',
       borderColor: 'rgba(56, 189, 248, 0.28)',
       accentPrimary: '#38BDF8',
       accentSecondary: '#C084FC',
@@ -236,13 +236,13 @@ export const NOTE_SKINS: NoteSkinConfig[] = [
     themeStyle: 'ocean',
     bgMode: 'follow_song',
     ui: {
-      bgBase: '#04121B',
+      bgBase: '#03111B',
       bgGradient:
-        'radial-gradient(circle at 20% 24%, rgba(45, 212, 191, 0.22) 0%, rgba(4, 18, 27, 0) 52%), radial-gradient(circle at 82% 82%, rgba(96, 165, 250, 0.18) 0%, rgba(4, 18, 27, 0) 54%), linear-gradient(180deg, #051B29 0%, #030F17 100%)',
-      headerBg: 'rgba(5, 24, 36, 0.86)',
-      surfaceBg: 'rgba(45, 212, 191, 0.06)',
-      surfaceElevated: 'rgba(8, 36, 52, 0.92)',
-      borderColor: 'rgba(94, 234, 212, 0.24)',
+        'radial-gradient(circle at 20% 24%, rgba(45, 212, 191, 0.28) 0%, rgba(3, 17, 27, 0) 54%), radial-gradient(circle at 82% 82%, rgba(59, 130, 246, 0.24) 0%, rgba(3, 17, 27, 0) 56%), linear-gradient(180deg, #051D2E 0%, #020C14 100%)',
+      headerBg: 'rgba(4, 21, 33, 0.90)',
+      surfaceBg: 'rgba(45, 212, 191, 0.065)',
+      surfaceElevated: 'rgba(7, 33, 49, 0.94)',
+      borderColor: 'rgba(94, 234, 212, 0.26)',
       accentPrimary: '#2DD4BF',
       accentSecondary: '#60A5FA',
       accentOnPrimary: '#042F2E',
@@ -282,12 +282,12 @@ export const NOTE_SKINS: NoteSkinConfig[] = [
     themeStyle: 'christmas',
     bgMode: 'follow_song',
     ui: {
-      bgBase: '#0B1612',
+      bgBase: '#0A1712',
       bgGradient:
-        'radial-gradient(circle at 16% 20%, rgba(22, 163, 74, 0.24) 0%, rgba(11, 22, 18, 0) 52%), radial-gradient(circle at 86% 80%, rgba(239, 68, 68, 0.22) 0%, rgba(11, 22, 18, 0) 54%), linear-gradient(165deg, #0D1F18 0%, #190B0E 100%)',
-      headerBg: 'rgba(13, 28, 22, 0.88)',
-      surfaceBg: 'rgba(255, 255, 255, 0.055)',
-      surfaceElevated: 'rgba(22, 38, 31, 0.92)',
+        'radial-gradient(circle at 16% 20%, rgba(22, 163, 74, 0.30) 0%, rgba(10, 23, 18, 0) 54%), radial-gradient(circle at 86% 80%, rgba(220, 38, 38, 0.28) 0%, rgba(10, 23, 18, 0) 56%), linear-gradient(165deg, #0C2119 0%, #1B090D 100%)',
+      headerBg: 'rgba(11, 26, 20, 0.90)',
+      surfaceBg: 'rgba(22, 163, 74, 0.08)',
+      surfaceElevated: 'rgba(19, 36, 29, 0.94)',
       borderColor: 'rgba(251, 191, 36, 0.28)',
       accentPrimary: '#FBBF24',
       accentSecondary: '#EF4444',
@@ -328,12 +328,12 @@ export const NOTE_SKINS: NoteSkinConfig[] = [
     themeStyle: 'pixel',
     bgMode: 'follow_song',
     ui: {
-      bgBase: '#0A071B',
+      bgBase: '#0B061D',
       bgGradient:
-        'radial-gradient(circle at 18% 20%, rgba(34, 211, 238, 0.20) 0%, rgba(10, 7, 27, 0) 50%), radial-gradient(circle at 82% 82%, rgba(250, 204, 21, 0.14) 0%, rgba(10, 7, 27, 0) 50%), linear-gradient(180deg, #110B2B 0%, #070614 100%)',
-      headerBg: 'rgba(14, 10, 36, 0.92)',
-      surfaceBg: 'rgba(34, 211, 238, 0.06)',
-      surfaceElevated: 'rgba(22, 16, 52, 0.94)',
+        'radial-gradient(circle at 18% 20%, rgba(34, 211, 238, 0.26) 0%, rgba(11, 6, 29, 0) 52%), radial-gradient(circle at 82% 82%, rgba(250, 204, 21, 0.18) 0%, rgba(11, 6, 29, 0) 54%), linear-gradient(180deg, #130B32 0%, #070516 100%)',
+      headerBg: 'rgba(13, 9, 36, 0.92)',
+      surfaceBg: 'rgba(34, 211, 238, 0.065)',
+      surfaceElevated: 'rgba(20, 14, 50, 0.95)',
       borderColor: 'rgba(250, 204, 21, 0.34)',
       accentPrimary: '#FACC15',
       accentSecondary: '#22D3EE',
@@ -442,22 +442,26 @@ export function getSkinUiTheme(skin: NoteSkinConfig | CustomSkinDoc): SkinUiThem
   const [fr, fg, fb] = parseHexToRgb(skin.sekai.flickFill);
   const lum = getRelativeLuminance([tr, tg, tb]);
   const accentOnPrimary = lum > 0.38 ? '#09090B' : '#FFFFFF';
+  const baseR = Math.min(26, Math.max(5, Math.round(tr * 0.08)));
+  const baseG = Math.min(26, Math.max(6, Math.round(tg * 0.08)));
+  const baseB = Math.min(30, Math.max(10, Math.round(tb * 0.08)));
+  const deepHex = `#${baseR.toString(16).padStart(2, '0')}${baseG.toString(16).padStart(2, '0')}${baseB.toString(16).padStart(2, '0')}`;
 
   const derived: SkinUiTheme = {
-    bgBase: '#07080C',
-    bgGradient: `radial-gradient(circle at 15% 20%, rgba(${tr}, ${tg}, ${tb}, 0.22) 0%, rgba(7, 8, 12, 0) 52%), radial-gradient(circle at 85% 80%, rgba(${fr}, ${fg}, ${fb}, 0.16) 0%, rgba(7, 8, 12, 0) 54%), #07080C`,
-    headerBg: 'rgba(10, 12, 18, 0.86)',
-    surfaceBg: `rgba(${tr}, ${tg}, ${tb}, 0.055)`,
-    surfaceElevated: `rgba(${Math.round(tr * 0.14)}, ${Math.round(tg * 0.14)}, ${Math.round(tb * 0.14)}, 0.92)`,
-    borderColor: `rgba(${tr}, ${tg}, ${tb}, 0.26)`,
+    bgBase: deepHex,
+    bgGradient: `radial-gradient(circle at 15% 20%, rgba(${tr}, ${tg}, ${tb}, 0.28) 0%, rgba(${baseR}, ${baseG}, ${baseB}, 0) 54%), radial-gradient(circle at 85% 80%, rgba(${fr}, ${fg}, ${fb}, 0.22) 0%, rgba(${baseR}, ${baseG}, ${baseB}, 0) 56%), ${deepHex}`,
+    headerBg: `rgba(${baseR}, ${baseG}, ${baseB}, 0.90)`,
+    surfaceBg: `rgba(${tr}, ${tg}, ${tb}, 0.065)`,
+    surfaceElevated: `rgba(${Math.round(tr * 0.11)}, ${Math.round(tg * 0.11)}, ${Math.round(tb * 0.11)}, 0.94)`,
+    borderColor: `rgba(${tr}, ${tg}, ${tb}, 0.28)`,
     accentPrimary: skin.sekai.tapFill,
     accentSecondary: skin.sekai.flickFill,
     accentOnPrimary,
     textMuted: baseDefault.textMuted,
     radiusCard: baseDefault.radiusCard,
     radiusButton: baseDefault.radiusButton,
-    cdBorderColor: `rgba(${tr}, ${tg}, ${tb}, 0.78)`,
-    cdGlowColor: `rgba(${tr}, ${tg}, ${tb}, 0.28)`,
+    cdBorderColor: `rgba(${tr}, ${tg}, ${tb}, 0.80)`,
+    cdGlowColor: `rgba(${tr}, ${tg}, ${tb}, 0.30)`,
     fontDisplayStyle: 'default',
   };
 

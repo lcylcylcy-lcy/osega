@@ -10,6 +10,8 @@ import {
   Loader2,
   CheckCircle2,
   Sparkles,
+  Wand2,
+  Download,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
@@ -20,15 +22,23 @@ import type {
   LibraryEngine,
   ParsedOsuBeatmap,
   ParsedSekaiChart,
+  SkinUiTheme,
 } from '../types/rhythm';
 import { rhythmAudio } from '../utils/soundFx';
 import { auth, googleProvider, publishCommunityChart, signInWithGoogleSafe } from '../firebase';
-import { getSkinConfig } from '../utils/skins';
+import { getSkinConfig, getSkinUiTheme } from '../utils/skins';
+import {
+  analyzeAudioAndGenerateChart,
+  type AutoChartDifficulty,
+} from '../utils/autoChartGenerator';
 
 interface ChartEditorProps {
   song: EditorSongSource;
   audioBuffer: AudioBuffer;
   initialEngine: LibraryEngine;
+  initialNotes?: CompactChartNote[];
+  initialConnectors?: CompactChartConnector[];
+  skinUi?: SkinUiTheme;
   mods: GameMods;
   user: User | null;
   onPlayTestSekai: (
@@ -48,6 +58,9 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   song,
   audioBuffer,
   initialEngine,
+  initialNotes,
+  initialConnectors,
+  skinUi,
   mods,
   user,
   onPlayTestSekai,
@@ -64,8 +77,10 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentMs, setCurrentMs] = useState(0);
 
-  const [notes, setNotes] = useState<CompactChartNote[]>([]);
-  const [connectors, setConnectors] = useState<CompactChartConnector[]>([]);
+  const [notes, setNotes] = useState<CompactChartNote[]>(() => initialNotes || []);
+  const [connectors, setConnectors] = useState<CompactChartConnector[]>(() => initialConnectors || []);
+  const [showAutoGen, setShowAutoGen] = useState(false);
+  const [autoDiff, setAutoDiff] = useState<AutoChartDifficulty>('normal');
 
   // Publish modal state
   const [showPublish, setShowPublish] = useState(false);
@@ -101,8 +116,23 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   >(new Map());
   const laneFlashRef = useRef<Map<number, number>>(new Map());
 
+  const bgImgRef = useRef<HTMLImageElement | null>(null);
   const durationMs = Math.max(5000, Math.round(audioBuffer.duration * 1000));
   const skin = getSkinConfig(mods.skinId);
+  const editorUi = skinUi || getSkinUiTheme(skin);
+
+  useEffect(() => {
+    if (!song.coverUrl) {
+      bgImgRef.current = null;
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      bgImgRef.current = img;
+    };
+    img.src = song.coverUrl;
+  }, [song.coverUrl]);
 
   useEffect(() => {
     notesRef.current = notes;
@@ -433,8 +463,20 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
         setCurrentMs(songMs);
       }
 
-      ctx.fillStyle = '#07090F';
+      ctx.fillStyle = editorUi.bgBase;
       ctx.fillRect(0, 0, w, h);
+
+      if (bgImgRef.current && bgImgRef.current.width > 0 && bgImgRef.current.height > 0) {
+        const img = bgImgRef.current;
+        const imgRatio = img.width / img.height;
+        const canRatio = w / h;
+        const dw = imgRatio > canRatio ? h * imgRatio : w;
+        const dh = imgRatio > canRatio ? h : w / imgRatio;
+        ctx.save();
+        ctx.globalAlpha = 0.24;
+        ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
+        ctx.restore();
+      }
 
       if (engine === 'sekai') {
         const isLandscape = w > h * 1.15;
@@ -802,10 +844,56 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     }
   };
 
+  const handleRunAutoGenerate = (diff: AutoChartDifficulty) => {
+    const generated = analyzeAudioAndGenerateChart(audioBuffer, {
+      engine,
+      difficulty: diff,
+      title,
+      artist,
+      coverUrl: song.coverUrl,
+      skinId: mods.skinId,
+    });
+    setBpm(generated.bpm);
+    setNotes(generated.notes);
+    setConnectors(generated.connectors);
+    setDiffLabel(generated.difficultyLabel);
+    setRating(generated.rating);
+    setShowAutoGen(false);
+    rhythmAudio.playSekaiTap(true);
+  };
+
+  const handleExportChartJson = () => {
+    if (notes.length === 0) return;
+    const payload = {
+      title,
+      artist,
+      engine,
+      bpm,
+      difficultyLabel: diffLabel,
+      rating,
+      durationMs,
+      notes,
+      connectors,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(title || 'chart').replace(/[^\w\u4e00-\u9fff-]+/g, '_')}_${engine}.json`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   return (
-    <div className="fixed-app-screen z-50 bg-[#07090F] flex flex-col select-none">
+    <div
+      className="fixed-app-screen z-50 flex flex-col select-none"
+      style={{ backgroundColor: editorUi.bgBase, background: editorUi.bgGradient }}
+    >
       {/* Top Editor Controls */}
-      <div className="bg-[#0D1018] border-b border-white/10 px-3 sm:px-5 px-safe py-2 flex items-center justify-between gap-2">
+      <div
+        className="border-b px-3 sm:px-5 px-safe py-2 flex items-center justify-between gap-2 backdrop-blur-xl"
+        style={{ backgroundColor: editorUi.headerBg, borderColor: editorUi.borderColor }}
+      >
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
@@ -836,6 +924,18 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setShowAutoGen((v) => !v)}
+            style={{
+              backgroundColor: `${editorUi.accentSecondary}24`,
+              borderColor: `${editorUi.accentSecondary}66`,
+            }}
+            className="h-9 px-2.5 rounded-lg border text-xs font-bold text-white flex items-center gap-1 whitespace-nowrap"
+          >
+            <Wand2 className="w-3.5 h-3.5" style={{ color: editorUi.accentSecondary }} />
+            <span className="hidden sm:inline">自動生譜</span>
+          </button>
+          <button
+            type="button"
             onClick={handlePlayTest}
             disabled={notes.length === 0}
             className="h-9 px-3 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-40 text-xs font-semibold text-white flex items-center gap-1 whitespace-nowrap"
@@ -843,21 +943,75 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
             <Gamepad2 className="w-3.5 h-3.5" />
             試玩
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              stopAudio();
-              setPublishSuccess(false);
-              setPublishError('');
-              setShowPublish(true);
-            }}
-            className="h-9 px-3 rounded-lg bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-bold flex items-center gap-1 whitespace-nowrap"
-          >
-            <UploadCloud className="w-3.5 h-3.5" />
-            上傳社群
-          </button>
+          {song.isLocalAudio ? (
+            <button
+              type="button"
+              disabled={notes.length === 0}
+              onClick={handleExportChartJson}
+              style={{
+                backgroundColor: editorUi.accentPrimary,
+                color: editorUi.accentOnPrimary,
+              }}
+              className="h-9 px-3 rounded-lg disabled:opacity-40 text-xs font-bold flex items-center gap-1 whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              匯出
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                stopAudio();
+                setPublishSuccess(false);
+                setPublishError('');
+                setShowPublish(true);
+              }}
+              style={{
+                backgroundColor: editorUi.accentPrimary,
+                color: editorUi.accentOnPrimary,
+              }}
+              className="h-9 px-3 rounded-lg text-xs font-bold flex items-center gap-1 whitespace-nowrap"
+            >
+              <UploadCloud className="w-3.5 h-3.5" />
+              上傳社群
+            </button>
+          )}
         </div>
       </div>
+
+      {showAutoGen && (
+        <div
+          className="border-b px-3 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+          style={{ backgroundColor: editorUi.surfaceElevated, borderColor: editorUi.borderColor }}
+        >
+          <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+            <Wand2 className="w-3.5 h-3.5" style={{ color: editorUi.accentPrimary }} />
+            自動分析音軌節拍生成 {engine === 'sekai' ? 'SEKAI' : 'osu!'} 譜面：
+          </span>
+          <div className="flex items-center gap-1.5">
+            {(['easy', 'normal', 'hard', 'expert'] as const).map((d) => (
+              <button
+                key={d}
+                type="button"
+                onClick={() => {
+                  setAutoDiff(d);
+                  handleRunAutoGenerate(d);
+                }}
+                style={
+                  autoDiff === d
+                    ? { backgroundColor: editorUi.accentPrimary, color: editorUi.accentOnPrimary }
+                    : undefined
+                }
+                className={`h-8 px-2.5 rounded-lg text-xs font-bold uppercase ${
+                  autoDiff === d ? '' : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                }`}
+              >
+                {d}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Interactive Live Play-to-Chart Canvas */}
       <div className="relative flex-1 min-h-0">
@@ -880,13 +1034,17 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
       </div>
 
       {/* Bottom Thumb Toolbar: Timeline + Brushes + Playback */}
-      <div className="bg-[#0D1018] border-t border-white/10 px-3 sm:px-5 px-safe py-2 pb-safe space-y-2">
+      <div
+        className="border-t px-3 sm:px-5 px-safe py-2 pb-safe space-y-2 backdrop-blur-xl"
+        style={{ backgroundColor: editorUi.headerBg, borderColor: editorUi.borderColor }}
+      >
         {/* Timeline Scrubber */}
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={togglePlayback}
-            className="min-h-[42px] min-w-[42px] rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 flex items-center justify-center shrink-0"
+            style={{ backgroundColor: editorUi.accentPrimary, color: editorUi.accentOnPrimary }}
+            className="min-h-[42px] min-w-[42px] rounded-xl flex items-center justify-center shrink-0"
             aria-label={isPlaying ? '暫停' : '播放'}
           >
             {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 fill-current" />}

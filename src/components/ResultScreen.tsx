@@ -84,12 +84,12 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
             <div className="flex flex-col items-end shrink-0">
               {clearText && (
                 <span
-                  className={`font-display text-[10px] sm:text-xs font-extrabold tracking-widest px-2 py-0.5 rounded-full mb-1 ${
+                  className={`font-display text-[10px] sm:text-xs font-extrabold tracking-widest px-2.5 py-0.5 rounded-full mb-1 border ${
                     clearTier === 'ap'
-                      ? 'bg-cyan-400/20 text-cyan-200 border border-cyan-300/60'
+                      ? 'bg-gradient-to-r from-cyan-400/20 via-white/15 to-pink-400/20 text-cyan-200 border-cyan-300/60'
                       : clearTier === 'fc'
-                        ? 'bg-pink-500/20 text-pink-200 border border-pink-400/60'
-                        : 'bg-amber-500/20 text-amber-200 border border-amber-400/60'
+                        ? 'bg-pink-400/20 text-[#F472B6] border-[#F472B6]/60'
+                        : 'bg-amber-500/20 text-amber-200 border-amber-400/60'
                   }`}
                 >
                   {clearText}
@@ -125,8 +125,12 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
           {/* Judgement breakdown */}
           {isSekai ? (
             <div className="grid grid-cols-5 gap-2 text-center">
-              <StatCell label="PERFECT" value={result.perfect} color="text-teal-300" />
-              <StatCell label="GREAT" value={result.great} color="text-pink-400" />
+              <StatCell
+                label="PERFECT"
+                value={result.perfect}
+                color="bg-gradient-to-b from-white via-cyan-300 to-pink-400 bg-clip-text text-transparent"
+              />
+              <StatCell label="GREAT" value={result.great} color="text-[#F472B6]" />
               <StatCell label="GOOD" value={result.good} color="text-sky-300" />
               <StatCell label="BAD" value={result.bad} color="text-slate-300" />
               <StatCell label="MISS" value={result.miss} color="text-rose-400" />

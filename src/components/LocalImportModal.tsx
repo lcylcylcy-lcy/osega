@@ -1,12 +1,35 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import JSZip from 'jszip';
-import { Upload, X, FileAudio, FileText } from 'lucide-react';
-import type { ParsedOsuBeatmap, ParsedSekaiChart } from '../types/rhythm';
+import {
+  Upload,
+  X,
+  FileAudio,
+  FileText,
+  Image as ImageIcon,
+  Wand2,
+  PenTool,
+  Play,
+  Loader2,
+} from 'lucide-react';
+import type {
+  CompactChartConnector,
+  CompactChartNote,
+  EditorSongSource,
+  LibraryEngine,
+  ParsedOsuBeatmap,
+  ParsedSekaiChart,
+  SkinUiTheme,
+} from '../types/rhythm';
 import { parseOsuBeatmap } from '../utils/osuParser';
 import { parseSonolusLevelData, parseSusChart } from '../utils/sonolusParser';
 import { rhythmAudio } from '../utils/soundFx';
+import {
+  analyzeAudioAndGenerateChart,
+  type AutoChartDifficulty,
+} from '../utils/autoChartGenerator';
 
 interface LocalImportModalProps {
+  skinUi?: SkinUiTheme;
   onClose: () => void;
   onPlayOsu: (beatmap: ParsedOsuBeatmap, audioBuffer: AudioBuffer, coverUrl: string) => void;
   onPlaySekai: (
@@ -14,22 +37,177 @@ interface LocalImportModalProps {
     audioBuffer: AudioBuffer,
     title: string,
     artist: string,
-    difficulty: string
+    difficulty: string,
+    coverUrl?: string
   ) => void;
+  onOpenEditor: (payload: {
+    song: EditorSongSource;
+    audioBuffer: AudioBuffer;
+    initialEngine: LibraryEngine;
+    initialNotes?: CompactChartNote[];
+    initialConnectors?: CompactChartConnector[];
+  }) => void;
 }
 
 export const LocalImportModal: React.FC<LocalImportModalProps> = ({
+  skinUi,
   onClose,
   onPlayOsu,
   onPlaySekai,
+  onOpenEditor,
 }) => {
-  const [mode, setMode] = useState<'osz' | 'sekai'>('osz');
+  const [mode, setMode] = useState<'custom' | 'osz' | 'sekai'>('custom');
+
+  // Custom song + background + auto/manual chart state
+  const [customAudioFile, setCustomAudioFile] = useState<File | null>(null);
+  const [customBgFile, setCustomBgFile] = useState<File | null>(null);
+  const [customBgUrl, setCustomBgUrl] = useState<string>('');
+  const [customTitle, setCustomTitle] = useState<string>('');
+  const [customArtist, setCustomArtist] = useState<string>('');
+  const [customEngine, setCustomEngine] = useState<LibraryEngine>('sekai');
+  const [autoDiff, setAutoDiff] = useState<AutoChartDifficulty>('normal');
+  const [analyzingMsg, setAnalyzingMsg] = useState<string>('');
+
+  // .osz state
   const [oszDiffs, setOszDiffs] = useState<{ name: string; parsed: ParsedOsuBeatmap }[]>([]);
   const [oszFiles, setOszFiles] = useState<Map<string, ArrayBuffer> | null>(null);
+
+  // .sus / .json state
   const [chartFile, setChartFile] = useState<File | null>(null);
   const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [sekaiBgUrl, setSekaiBgUrl] = useState<string>('');
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    return () => {
+      // Keep created object URLs alive only until launch; modal close does not revoke active sessions
+    };
+  }, []);
+
+  const handlePickBgFile = (file: File | null, target: 'custom' | 'sekai') => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('請選擇圖片檔案（JPG / PNG / WebP）作為背景圖');
+      return;
+    }
+    setError('');
+    const url = URL.createObjectURL(file);
+    if (target === 'custom') {
+      setCustomBgFile(file);
+      setCustomBgUrl(url);
+    } else {
+      setSekaiBgUrl(url);
+    }
+  };
+
+  const handlePickCustomAudio = (file: File | null) => {
+    if (!file) return;
+    setError('');
+    setCustomAudioFile(file);
+    if (!customTitle.trim()) {
+      setCustomTitle(file.name.replace(/\.[^/.]+$/, ''));
+    }
+    if (!customArtist.trim()) {
+      setCustomArtist('本地音樂');
+    }
+  };
+
+  const decodeCustomAudio = async (): Promise<AudioBuffer> => {
+    if (!customAudioFile) {
+      throw new Error('請先選擇歌曲音訊檔 (.mp3 / .ogg / .wav / .m4a)');
+    }
+    const raw = await customAudioFile.arrayBuffer();
+    return rhythmAudio.decodeAudio(raw);
+  };
+
+  const handleAutoPlay = async () => {
+    try {
+      setLoading(true);
+      setError('');
+      setAnalyzingMsg('正在解碼音訊...');
+      const audioBuffer = await decodeCustomAudio();
+      setAnalyzingMsg('正在分析音軌節拍與重拍強弱...');
+      const title = customTitle.trim() || customAudioFile?.name.replace(/\.[^/.]+$/, '') || '自訂曲目';
+      const artist = customArtist.trim() || '本地音樂';
+
+      const generated = analyzeAudioAndGenerateChart(audioBuffer, {
+        engine: customEngine,
+        difficulty: autoDiff,
+        title,
+        artist,
+        coverUrl: customBgUrl,
+      });
+
+      if (customEngine === 'sekai') {
+        onPlaySekai(
+          generated.sekaiChart,
+          audioBuffer,
+          title,
+          artist,
+          generated.difficultyLabel,
+          customBgUrl
+        );
+      } else {
+        onPlayOsu(generated.osuBeatmap, audioBuffer, customBgUrl);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+      setAnalyzingMsg('');
+    }
+  };
+
+  const handleOpenInEditor = async (autoGenerateFirst: boolean) => {
+    try {
+      setLoading(true);
+      setError('');
+      setAnalyzingMsg(autoGenerateFirst ? '正在分析節拍並生成初始譜面...' : '正在載入音訊進編輯器...');
+      const audioBuffer = await decodeCustomAudio();
+      const title = customTitle.trim() || customAudioFile?.name.replace(/\.[^/.]+$/, '') || '自訂曲目';
+      const artist = customArtist.trim() || '本地音樂';
+
+      let bpm = 120;
+      let initialNotes: CompactChartNote[] | undefined;
+      let initialConnectors: CompactChartConnector[] | undefined;
+
+      if (autoGenerateFirst) {
+        const generated = analyzeAudioAndGenerateChart(audioBuffer, {
+          engine: customEngine,
+          difficulty: autoDiff,
+          title,
+          artist,
+          coverUrl: customBgUrl,
+        });
+        bpm = generated.bpm;
+        initialNotes = generated.notes;
+        initialConnectors = generated.connectors;
+      }
+
+      onOpenEditor({
+        song: {
+          title,
+          artist,
+          bpm,
+          coverUrl: customBgUrl,
+          audioSourceType: 'url',
+          audioSourceUrl: '',
+          isLocalAudio: true,
+        },
+        audioBuffer,
+        initialEngine: customEngine,
+        initialNotes,
+        initialConnectors,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+      setAnalyzingMsg('');
+    }
+  };
 
   const handleOszPick = async (file: File) => {
     try {
@@ -111,7 +289,7 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
       const audioBufRaw = await audioFile.arrayBuffer();
       const audioBuffer = await rhythmAudio.decodeAudio(audioBufRaw);
       const baseTitle = chartFile.name.replace(/\.(sus|json)$/i, '');
-      onPlaySekai(parsed, audioBuffer, baseTitle, '本地匯入譜面', 'CUSTOM');
+      onPlaySekai(parsed, audioBuffer, baseTitle, '本地匯入譜面', 'CUSTOM', sekaiBgUrl);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -119,40 +297,80 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
     }
   };
 
+  const surfaceElevated = skinUi?.surfaceElevated || '#0B0F17';
+  const surfaceBg = skinUi?.surfaceBg || 'rgba(255,255,255,0.04)';
+  const borderColor = skinUi?.borderColor || 'rgba(255,255,255,0.1)';
+  const accentPrimary = skinUi?.accentPrimary || '#2DD4BF';
+  const accentOnPrimary = skinUi?.accentOnPrimary || '#042F2E';
+  const accentSecondary = skinUi?.accentSecondary || '#F472B6';
+  const cardRadius = skinUi?.radiusCard || '24px';
+  const btnRadius = skinUi?.radiusButton || '12px';
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
-      <div className="w-full sm:max-w-md max-h-[92dvh] overflow-y-auto my-auto bg-[#111521] border border-white/10 rounded-t-3xl sm:rounded-3xl p-4 sm:p-6 pb-safe space-y-4">
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
+      <div
+        style={{
+          backgroundColor: surfaceElevated,
+          borderColor,
+          borderRadius: cardRadius,
+        }}
+        className="w-full sm:max-w-lg max-h-[92dvh] overflow-y-auto my-auto border p-4 sm:p-6 pb-safe space-y-4 shadow-2xl"
+      >
         <div className="flex items-center justify-between">
-          <h3 className="font-display text-lg font-bold text-white">匯入本地譜面</h3>
+          <div>
+            <h3 className="font-display text-lg font-bold text-white">匯入歌曲與本地譜面</h3>
+            <p className="text-xs text-slate-400">
+              匯入歌曲與背景圖即可手動編譜，或由系統自動分析音軌節拍生成
+            </p>
+          </div>
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-white/10"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white hover:bg-white/10"
             aria-label="關閉"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-1 p-1 bg-white/5 rounded-xl">
-          <button
-            type="button"
-            onClick={() => setMode('osz')}
-            className={`h-10 rounded-lg text-sm font-medium transition-colors ${
-              mode === 'osz' ? 'bg-pink-500 text-white' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            osu! (.osz)
-          </button>
-          <button
-            type="button"
-            onClick={() => setMode('sekai')}
-            className={`h-10 rounded-lg text-sm font-medium transition-colors ${
-              mode === 'sekai' ? 'bg-teal-500 text-slate-950' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            SEKAI (.sus / .json)
-          </button>
+        {/* Mode Switcher */}
+        <div
+          className="grid grid-cols-3 gap-1 p-1 border"
+          style={{
+            backgroundColor: surfaceBg,
+            borderColor,
+            borderRadius: btnRadius,
+          }}
+        >
+          {(
+            [
+              ['custom', '自選歌曲製譜'],
+              ['osz', 'osu! (.osz)'],
+              ['sekai', 'SEKAI (.sus)'],
+            ] as const
+          ).map(([id, label]) => {
+            const active = mode === id;
+            const bg = active ? (id === 'osz' ? accentSecondary : accentPrimary) : 'transparent';
+            const fg = active ? (id === 'osz' ? '#FFFFFF' : accentOnPrimary) : '#94A3B8';
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setMode(id);
+                  setError('');
+                }}
+                style={{
+                  backgroundColor: bg,
+                  color: fg,
+                  borderRadius: `calc(${btnRadius} - 2px)`,
+                }}
+                className="h-9 text-xs font-bold transition-colors whitespace-nowrap"
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
 
         {error && (
@@ -161,12 +379,227 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
           </div>
         )}
 
-        {mode === 'osz' ? (
+        {mode === 'custom' && (
+          <div className="space-y-3.5">
+            {/* Audio + Background Pickers */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <label
+                style={{ backgroundColor: surfaceBg, borderColor, borderRadius: btnRadius }}
+                className="flex items-center gap-3 border px-3.5 py-3 cursor-pointer hover:bg-white/[0.08] transition-colors"
+              >
+                <FileAudio className="w-5 h-5 shrink-0" style={{ color: accentPrimary }} />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold text-white truncate">
+                    {customAudioFile ? customAudioFile.name : '選擇歌曲音訊檔 *'}
+                  </div>
+                  <div className="text-[11px] text-slate-400">MP3 / OGG / WAV / M4A</div>
+                </div>
+                <input
+                  type="file"
+                  accept="audio/*"
+                  className="hidden"
+                  onChange={(e) => handlePickCustomAudio(e.target.files?.[0] || null)}
+                />
+              </label>
+
+              <label
+                style={{ backgroundColor: surfaceBg, borderColor, borderRadius: btnRadius }}
+                className="flex items-center gap-3 border px-3.5 py-3 cursor-pointer hover:bg-white/[0.08] transition-colors"
+              >
+                {customBgUrl ? (
+                  <img
+                    src={customBgUrl}
+                    alt="背景預覽"
+                    className="w-9 h-9 rounded-lg object-cover shrink-0 border border-white/15"
+                  />
+                ) : (
+                  <ImageIcon className="w-5 h-5 shrink-0" style={{ color: accentSecondary }} />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold text-white truncate">
+                    {customBgFile ? customBgFile.name : '選擇背景圖（選填）'}
+                  </div>
+                  <div className="text-[11px] text-slate-400">遊玩與製譜舞台背景</div>
+                </div>
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => handlePickBgFile(e.target.files?.[0] || null, 'custom')}
+                />
+              </label>
+            </div>
+
+            {/* Song Info */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="text-[11px] text-slate-400">曲目名稱</label>
+                <input
+                  type="text"
+                  value={customTitle}
+                  onChange={(e) => setCustomTitle(e.target.value)}
+                  placeholder="輸入歌名"
+                  style={{ borderColor, borderRadius: btnRadius }}
+                  className="mt-1 w-full h-9 px-3 bg-black/40 border text-xs text-white placeholder:text-slate-600 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-slate-400">歌手 / 作者</label>
+                <input
+                  type="text"
+                  value={customArtist}
+                  onChange={(e) => setCustomArtist(e.target.value)}
+                  placeholder="輸入歌手名稱"
+                  style={{ borderColor, borderRadius: btnRadius }}
+                  className="mt-1 w-full h-9 px-3 bg-black/40 border text-xs text-white placeholder:text-slate-600 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Engine Selection */}
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <span className="text-xs font-semibold text-slate-300">遊玩玩法模式</span>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCustomEngine('sekai')}
+                  style={
+                    customEngine === 'sekai'
+                      ? { backgroundColor: accentPrimary, color: accentOnPrimary }
+                      : undefined
+                  }
+                  className={`h-8 px-3 rounded-lg text-xs font-bold transition-colors ${
+                    customEngine === 'sekai' ? '' : 'bg-white/[0.06] text-slate-300'
+                  }`}
+                >
+                  世界企劃 SEKAI
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCustomEngine('osu')}
+                  style={
+                    customEngine === 'osu'
+                      ? { backgroundColor: accentSecondary, color: '#FFFFFF' }
+                      : undefined
+                  }
+                  className={`h-8 px-3 rounded-lg text-xs font-bold transition-colors ${
+                    customEngine === 'osu' ? '' : 'bg-white/[0.06] text-slate-300'
+                  }`}
+                >
+                  osu! 標準模式
+                </button>
+              </div>
+            </div>
+
+            {/* Option A: Auto Beat-Analysis Generation */}
+            <div
+              style={{ backgroundColor: surfaceBg, borderColor, borderRadius: btnRadius }}
+              className="border p-3.5 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <Wand2 className="w-3.5 h-3.5" style={{ color: accentPrimary }} />
+                  自動生成譜面（分析音軌節拍與重音）
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {(
+                  [
+                    ['easy', 'EASY'],
+                    ['normal', 'NORMAL'],
+                    ['hard', 'HARD'],
+                    ['expert', 'EXPERT'],
+                  ] as const
+                ).map(([dKey, dLabel]) => (
+                  <button
+                    key={dKey}
+                    type="button"
+                    onClick={() => setAutoDiff(dKey)}
+                    style={
+                      autoDiff === dKey
+                        ? {
+                            backgroundColor: `${accentPrimary}28`,
+                            borderColor: accentPrimary,
+                            color: '#FFFFFF',
+                          }
+                        : undefined
+                    }
+                    className={`h-8 rounded-lg border text-[11px] font-bold transition-colors ${
+                      autoDiff === dKey
+                        ? ''
+                        : 'bg-black/30 border-white/10 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {dLabel}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={loading || !customAudioFile}
+                  onClick={() => void handleAutoPlay()}
+                  style={{
+                    backgroundColor: accentPrimary,
+                    color: accentOnPrimary,
+                    borderRadius: btnRadius,
+                  }}
+                  className="native-tap h-10 disabled:opacity-45 text-xs font-black flex items-center justify-center gap-1.5"
+                >
+                  {loading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                  )}
+                  自動生譜並直接開打
+                </button>
+                <button
+                  type="button"
+                  disabled={loading || !customAudioFile}
+                  onClick={() => void handleOpenInEditor(true)}
+                  style={{ borderRadius: btnRadius, borderColor }}
+                  className="native-tap h-10 bg-white/[0.08] hover:bg-white/[0.14] border disabled:opacity-45 text-xs font-bold text-white flex items-center justify-center gap-1.5"
+                >
+                  <Wand2 className="w-3.5 h-3.5" style={{ color: accentPrimary }} />
+                  生譜後進編輯器微調
+                </button>
+              </div>
+            </div>
+
+            {/* Option B: Manual Chart Creation */}
+            <button
+              type="button"
+              disabled={loading || !customAudioFile}
+              onClick={() => void handleOpenInEditor(false)}
+              style={{
+                borderRadius: btnRadius,
+                borderColor: `${accentSecondary}55`,
+                backgroundColor: `${accentSecondary}16`,
+              }}
+              className="native-tap w-full h-11 border disabled:opacity-45 text-xs font-bold text-white flex items-center justify-center gap-2 hover:brightness-110 transition-all"
+            >
+              <PenTool className="w-4 h-4" style={{ color: accentSecondary }} />
+              自己從頭創作譜面（開啟即時錄製編輯器）
+            </button>
+
+            {analyzingMsg && (
+              <div className="text-center text-xs text-slate-300 flex items-center justify-center gap-2">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" style={{ color: accentPrimary }} />
+                {analyzingMsg}
+              </div>
+            )}
+          </div>
+        )}
+
+        {mode === 'osz' && (
           <div className="space-y-3">
-            <label className="flex flex-col items-center justify-center gap-2 border border-dashed border-white/20 rounded-2xl p-6 cursor-pointer hover:border-pink-400/60 transition-colors">
-              <Upload className="w-6 h-6 text-pink-400" />
-              <span className="text-sm font-medium text-slate-200">選擇手機內的 .osz 壓縮檔</span>
-              <span className="text-xs text-slate-400">支援直接解壓遊玩內含全部難度</span>
+            <label
+              style={{ borderColor }}
+              className="flex flex-col items-center justify-center gap-2 border border-dashed rounded-2xl p-6 cursor-pointer hover:border-pink-400/60 transition-colors"
+            >
+              <Upload className="w-6 h-6" style={{ color: accentSecondary }} />
+              <span className="text-sm font-medium text-slate-200">選擇裝置內的 .osz 壓縮檔</span>
+              <span className="text-xs text-slate-400">支援直接解壓遊玩內含全部難度與背景圖</span>
               <input
                 type="file"
                 accept=".osz,.zip"
@@ -202,10 +635,15 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
               </div>
             )}
           </div>
-        ) : (
+        )}
+
+        {mode === 'sekai' && (
           <div className="space-y-3">
-            <label className="flex items-center gap-3 border border-white/15 rounded-xl px-4 py-3 cursor-pointer hover:border-teal-400/50">
-              <FileText className="w-5 h-5 text-teal-400 shrink-0" />
+            <label
+              style={{ borderColor, borderRadius: btnRadius }}
+              className="flex items-center gap-3 border px-4 py-3 cursor-pointer hover:bg-white/[0.05]"
+            >
+              <FileText className="w-5 h-5 shrink-0" style={{ color: accentPrimary }} />
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium text-white truncate">
                   {chartFile ? chartFile.name : '選擇譜面檔 (.sus 或 Sonolus .json)'}
@@ -219,8 +657,11 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
               />
             </label>
 
-            <label className="flex items-center gap-3 border border-white/15 rounded-xl px-4 py-3 cursor-pointer hover:border-teal-400/50">
-              <FileAudio className="w-5 h-5 text-teal-400 shrink-0" />
+            <label
+              style={{ borderColor, borderRadius: btnRadius }}
+              className="flex items-center gap-3 border px-4 py-3 cursor-pointer hover:bg-white/[0.05]"
+            >
+              <FileAudio className="w-5 h-5 shrink-0" style={{ color: accentPrimary }} />
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-medium text-white truncate">
                   {audioFile ? audioFile.name : '選擇對應歌曲音訊 (.mp3 / .ogg / .wav)'}
@@ -234,11 +675,42 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
               />
             </label>
 
+            <label
+              style={{ borderColor, borderRadius: btnRadius }}
+              className="flex items-center gap-3 border px-4 py-3 cursor-pointer hover:bg-white/[0.05]"
+            >
+              {sekaiBgUrl ? (
+                <img
+                  src={sekaiBgUrl}
+                  alt="背景"
+                  className="w-8 h-8 rounded-lg object-cover shrink-0 border border-white/15"
+                />
+              ) : (
+                <ImageIcon className="w-5 h-5 shrink-0" style={{ color: accentSecondary }} />
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-medium text-white truncate">
+                  {sekaiBgUrl ? '已選擇自訂背景圖' : '選擇背景圖片（選填）'}
+                </div>
+              </div>
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => handlePickBgFile(e.target.files?.[0] || null, 'sekai')}
+              />
+            </label>
+
             <button
               type="button"
               disabled={loading}
               onClick={() => void launchSekaiLocal()}
-              className="w-full h-12 rounded-xl bg-teal-500 hover:bg-teal-400 disabled:opacity-50 text-slate-950 font-semibold transition-colors"
+              style={{
+                backgroundColor: accentPrimary,
+                color: accentOnPrimary,
+                borderRadius: btnRadius,
+              }}
+              className="w-full h-12 disabled:opacity-50 font-bold transition-opacity hover:opacity-90"
             >
               {loading ? '載入中...' : '開始世界企劃譜面'}
             </button>

@@ -47,15 +47,14 @@ export const DifficultyDiamonds: React.FC<DifficultyDiamondsProps> = ({
             aria-label={title}
           >
             <defs>
-              <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#67E8F9" />
-                <stop offset="35%" stopColor="#FFFFFF" />
-                <stop offset="70%" stopColor="#F472B6" />
-                <stop offset="100%" stopColor="#FDE047" />
+              <linearGradient id={gradId} x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stopColor="#FFFFFF" />
+                <stop offset="45%" stopColor="#67E8F9" />
+                <stop offset="100%" stopColor="#F472B6" />
               </linearGradient>
               <linearGradient id={fcGradId} x1="0%" y1="0%" x2="100%" y2="100%">
                 <stop offset="0%" stopColor="#F472B6" />
-                <stop offset="50%" stopColor="#EC4899" />
+                <stop offset="55%" stopColor="#F472B6" />
                 <stop offset="100%" stopColor="#FBCFE8" />
               </linearGradient>
               <linearGradient id={clearGradId} x1="0%" y1="0%" x2="100%" y2="100%">

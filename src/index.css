@@ -26,7 +26,8 @@
     max-height: var(--app-height);
     overflow: hidden;
     overscroll-behavior: none;
-    background-color: #07080C;
+    color-scheme: dark;
+    background-color: #05060A;
     font-family: var(--font-sans);
     -webkit-tap-highlight-color: transparent;
     -webkit-font-smoothing: antialiased;

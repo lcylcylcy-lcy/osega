@@ -27,8 +27,8 @@ export default defineConfig(() => {
           short_name: 'Osega',
           description:
             'Mobile-first rhythm game supporting live internet osu! beatmaps and Project Sekai (Sonolus) charts.',
-          theme_color: '#090B10',
-          background_color: '#090B10',
+          theme_color: '#05060A',
+          background_color: '#05060A',
           display: 'standalone',
           start_url: './',
           scope: './',

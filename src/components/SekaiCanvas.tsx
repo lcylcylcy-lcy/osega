@@ -7,7 +7,7 @@ import type {
   SekaiNote,
 } from '../types/rhythm';
 import { rhythmAudio } from '../utils/soundFx';
-import { getSkinConfig } from '../utils/skins';
+import { getSkinConfig, getSkinUiTheme } from '../utils/skins';
 import {
   renderBurstsAndParticles,
   spawnHitEffect,
@@ -1078,8 +1078,9 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
           ? customSkinImgsRef.current.background
           : bgImgRef.current;
 
+      const activeSkinUi = getSkinUiTheme(skin);
       const bgId = activeBgImg ? `${activeBgImg.src}:${activeBgImg.naturalWidth}` : 'none';
-      const stageCacheKey = `${w}x${h}|${dpr}|${bgId}|${activeMods.bgDim}|${skin.themeStyle}|${skin.sekai.tapFill}|${skin.sekai.flickFill}|${skin.sekai.judgeLine}`;
+      const stageCacheKey = `${w}x${h}|${dpr}|${bgId}|${activeMods.bgDim}|${skin.themeStyle}|${skin.sekai.tapFill}|${skin.sekai.flickFill}|${skin.sekai.judgeLine}|${activeSkinUi.bgBase}`;
       if (!stageCacheCanvasRef.current) {
         stageCacheCanvasRef.current = document.createElement('canvas');
       }
@@ -1090,7 +1091,13 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
         stageCacheKeyRef.current = stageCacheKey;
         const sctx = stageCache.getContext('2d', { alpha: false });
         if (sctx) {
-          sctx.fillStyle = '#090b16';
+          sctx.fillStyle = activeSkinUi.bgBase;
+          sctx.fillRect(0, 0, w, h);
+          const bgWash = sctx.createRadialGradient(w * 0.5, h * 0.3, 0, w * 0.5, h * 0.45, Math.max(w, h) * 0.85);
+          bgWash.addColorStop(0, colorWithAlpha(skin.sekai.tapFill, 0.14));
+          bgWash.addColorStop(0.55, colorWithAlpha(skin.sekai.flickFill, 0.08));
+          bgWash.addColorStop(1, 'rgba(0,0,0,0)');
+          sctx.fillStyle = bgWash;
           sctx.fillRect(0, 0, w, h);
 
           if (activeBgImg && activeBgImg.width > 0 && activeBgImg.height > 0) {
@@ -1980,7 +1987,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
         pausedRef.current ? 0 : rawDt
       );
 
-      // === 8. RIGHT-SIDE COMBO COUNTER (Matching Screenshot!) ===
+      // === 8. RIGHT-SIDE COMBO COUNTER (Zero Overlap + AP=PERFECT & FC=GREAT Colors) ===
       if (statsRef.current.combo > 0) {
         const comboAge = Math.max(0, (songMs - statsRef.current.lastComboTime) / 1000);
         const comboScale = 1 + 0.16 * Math.exp(-comboAge * 16);
@@ -1990,35 +1997,58 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
             statsRef.current.bad +
             statsRef.current.miss ===
           0;
+        const isFullCombo =
+          !isAllPerfect &&
+          statsRef.current.good + statsRef.current.bad + statsRef.current.miss === 0;
 
-        const comboX = isLandscape
-          ? Math.min(w - (isCompactLandscape ? 54 : 74) * dpr, cx + bottomHalfW * 0.9)
-          : w - 48 * dpr;
-        const comboY = topY + (judgeY - topY) * 0.48;
+        const label = isAllPerfect ? 'ALL PERFECT' : isFullCombo ? 'FULL COMBO' : 'COMBO';
+        const labelFontSize = Math.round((isCompactLandscape ? 11 : 12.5) * dpr);
+        const numFontSize = Math.round(
+          Math.min((isCompactLandscape ? 42 : 54) * dpr, w * 0.092)
+        );
+        // Place label cleanly above digit cap height so they never overlap
+        const labelOffset = Math.round(numFontSize * 0.90 + 8 * dpr);
 
         ctx.save();
+        ctx.font = `800 ${labelFontSize}px "Outfit", sans-serif`;
+        const halfLabelW = ctx.measureText(label).width / 2;
+        const desiredComboX = isLandscape
+          ? Math.min(w - (isCompactLandscape ? 54 : 74) * dpr, cx + bottomHalfW * 0.9)
+          : w - 48 * dpr;
+        const comboX = Math.min(w - Math.max(40 * dpr, halfLabelW * 1.15 + 10 * dpr), desiredComboX);
+        const comboY = topY + (judgeY - topY) * 0.49;
+
         ctx.translate(comboX, comboY);
         ctx.scale(comboScale, comboScale);
         ctx.textAlign = 'center';
+        ctx.textBaseline = 'alphabetic';
 
-        ctx.fillStyle = isAllPerfect ? '#FDE047' : '#FFFFFF';
-        ctx.strokeStyle = 'rgba(15, 23, 42, 0.72)';
-        ctx.lineWidth = Math.max(2, 2.2 * dpr);
-        ctx.font = `800 ${Math.round((isCompactLandscape ? 11 : 13) * dpr)}px "Outfit", sans-serif`;
-        const label = isAllPerfect ? 'ALL PERFECT' : 'COMBO';
-        const labelOffset = Math.round((isCompactLandscape ? 30 : 38) * dpr);
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.lineWidth = Math.max(2.2, 2.5 * dpr);
         ctx.strokeText(label, 0, -labelOffset);
+
+        if (isAllPerfect) {
+          // Exact same iridescent cyan-white-pink gradient as PERFECT
+          const apGrad = ctx.createLinearGradient(0, -labelOffset - labelFontSize, 0, -labelOffset + 3);
+          apGrad.addColorStop(0, '#FFFFFF');
+          apGrad.addColorStop(0.45, '#67E8F9');
+          apGrad.addColorStop(1, '#F472B6');
+          ctx.fillStyle = apGrad;
+        } else if (isFullCombo) {
+          // Exact same pink as GREAT (#F472B6)
+          ctx.fillStyle = '#F472B6';
+        } else {
+          ctx.fillStyle = '#FFFFFF';
+        }
         ctx.fillText(label, 0, -labelOffset);
 
-        // Clean white number with soft pink/magenta border glow
-        const numFontSize = Math.round(
-          Math.min((isCompactLandscape ? 44 : 58) * dpr, w * 0.095)
-        );
         ctx.font = `800 ${numFontSize}px "Outfit", sans-serif`;
         ctx.lineWidth = Math.max(3, 3.6 * dpr);
         ctx.strokeStyle = isAllPerfect
-          ? 'rgba(250, 204, 21, 0.65)'
-          : 'rgba(219, 39, 119, 0.58)';
+          ? 'rgba(103, 232, 249, 0.72)'
+          : isFullCombo
+            ? 'rgba(244, 114, 182, 0.68)'
+            : 'rgba(219, 39, 119, 0.52)';
         ctx.strokeText(String(statsRef.current.combo), 0, 0);
         ctx.fillStyle = '#FFFFFF';
         ctx.fillText(String(statsRef.current.combo), 0, 0);
@@ -2465,11 +2495,21 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     };
   }, [mods, chart]);
 
+  const uiSkin = getSkinConfig(mods.skinId);
+  const uiTheme = getSkinUiTheme(uiSkin);
+
   return (
-    <div className="fixed-app-screen z-50 bg-[#070911] flex flex-col select-none touch-canvas">
+    <div
+      className="fixed-app-screen z-50 flex flex-col select-none touch-canvas"
+      style={{ backgroundColor: uiTheme.bgBase }}
+    >
       {/* Song Progress Hairline */}
       <div className="absolute top-0 left-0 right-0 h-0.5 bg-white/10 z-30 pointer-events-none">
-        <div ref={progressBarRef} className="h-full bg-teal-300" style={{ width: '0%' }} />
+        <div
+          ref={progressBarRef}
+          className="h-full"
+          style={{ width: '0%', backgroundColor: uiTheme.accentPrimary }}
+        />
       </div>
 
       {/* Authentic Project Sekai Top HUD */}
@@ -2579,7 +2619,14 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
           onPointerDown={handleUnlockAudio}
           className="absolute inset-0 z-30 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4 cursor-pointer"
         >
-          <div className="bg-[#111622]/95 border border-teal-400/50 rounded-2xl px-6 py-4 text-center space-y-1.5 shadow-2xl">
+          <div
+            style={{
+              backgroundColor: uiTheme.surfaceElevated,
+              borderColor: uiTheme.accentPrimary,
+              borderRadius: uiTheme.radiusCard,
+            }}
+            className="border px-6 py-4 text-center space-y-1.5 shadow-2xl"
+          >
             <div className="text-sm font-bold text-white">點擊螢幕啟動音訊同步</div>
             <div className="text-xs text-slate-400">確保音軌與譜面零誤差同時播放</div>
           </div>
@@ -2588,12 +2635,25 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
 
       {resumeCountdown !== null && (
         <div className="absolute inset-0 z-40 bg-black/45 flex flex-col items-center justify-center pointer-events-none select-none">
-          <div className="w-28 h-28 rounded-full border-2 border-teal-300/70 bg-[#0D1220]/85 flex items-center justify-center shadow-[0_0_40px_rgba(45,212,191,0.35)]">
-            <span className="font-display text-6xl font-black text-teal-200 tabular-nums">
+          <div
+            style={{
+              backgroundColor: uiTheme.surfaceElevated,
+              borderColor: uiTheme.accentPrimary,
+              boxShadow: `0 0 40px ${uiTheme.cdGlowColor}`,
+            }}
+            className="w-28 h-28 rounded-full border-2 flex items-center justify-center"
+          >
+            <span
+              className="font-display text-6xl font-black tabular-nums"
+              style={{ color: uiTheme.accentPrimary }}
+            >
               {resumeCountdown}
             </span>
           </div>
-          <span className="mt-3 text-xs font-semibold tracking-widest text-teal-200/90">
+          <span
+            className="mt-3 text-xs font-semibold tracking-widest"
+            style={{ color: uiTheme.accentPrimary }}
+          >
             準備繼續遊玩
           </span>
         </div>
@@ -2601,7 +2661,14 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
 
       {paused && (
         <div className="absolute inset-0 z-40 bg-black/75 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-          <div className="my-auto w-full max-w-xs max-h-[92dvh] overflow-y-auto bg-[#111622] border border-white/10 rounded-2xl p-5 flex flex-col gap-2.5 text-center shrink-0">
+          <div
+            style={{
+              backgroundColor: uiTheme.surfaceElevated,
+              borderColor: uiTheme.borderColor,
+              borderRadius: uiTheme.radiusCard,
+            }}
+            className="my-auto w-full max-w-xs max-h-[92dvh] overflow-y-auto border p-5 flex flex-col gap-2.5 text-center shrink-0"
+          >
             <h3 className="font-display text-xl font-bold text-white">遊戲暫停</h3>
             <p className="text-xs text-slate-400 truncate">
               {title} · {difficulty}

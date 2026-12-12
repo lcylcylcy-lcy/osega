@@ -34,6 +34,8 @@ import {
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import type {
   CommunityChartDoc,
+  CompactChartConnector,
+  CompactChartNote,
   CustomSkinDoc,
   EditorSongSource,
   GameMods,
@@ -520,6 +522,8 @@ function BeatStageApp() {
     song: EditorSongSource;
     audioBuffer: AudioBuffer;
     initialEngine: LibraryEngine;
+    initialNotes?: CompactChartNote[];
+    initialConnectors?: CompactChartConnector[];
   } | null>(null);
   const [lastResult, setLastResult] = useState<PlayResult | null>(null);
   const [showImport, setShowImport] = useState(false);
@@ -1733,84 +1737,15 @@ function BeatStageApp() {
     }
   };
 
-  // 1. Active Gameplay Canvas
-  if (activeSession?.kind === 'osu') {
-    return (
-      <OsuCanvas
-        beatmap={activeSession.beatmap}
-        audioBuffer={activeSession.audioBuffer}
-        coverUrl={activeSession.coverUrl}
-        mods={mods}
-        onUpdateAudioOffset={(nextOffset) =>
-          setMods((m) => ({ ...m, audioOffsetMs: nextOffset }))
-        }
-        onFinish={handleGameFinish}
-        onExit={() => setActiveSession(null)}
-      />
-    );
-  }
-
-  if (activeSession?.kind === 'sekai') {
-    return (
-      <SekaiCanvas
-        chart={activeSession.chart}
-        audioBuffer={activeSession.audioBuffer}
-        title={activeSession.title}
-        artist={activeSession.artist}
-        difficulty={activeSession.difficulty}
-        coverUrl={activeSession.coverUrl}
-        mods={mods}
-        onUpdateAudioOffset={(nextOffset) =>
-          setMods((m) => ({ ...m, audioOffsetMs: nextOffset }))
-        }
-        onFinish={handleGameFinish}
-        onExit={() => setActiveSession(null)}
-      />
-    );
-  }
-
-  // 2. Active Play-to-Chart Editor
-  if (editorSession) {
-    return (
-      <ChartEditor
-        song={editorSession.song}
-        audioBuffer={editorSession.audioBuffer}
-        initialEngine={editorSession.initialEngine}
-        mods={mods}
-        user={user}
-        onPlayTestSekai={(chart, title, artist, diff) => {
-          setActiveSession({
-            kind: 'sekai',
-            chart,
-            audioBuffer: editorSession.audioBuffer,
-            title,
-            artist,
-            difficulty: diff,
-            coverUrl: editorSession.song.coverUrl,
-            returnToEditor: true,
-          });
-        }}
-        onPlayTestOsu={(beatmap) => {
-          setActiveSession({
-            kind: 'osu',
-            beatmap,
-            audioBuffer: editorSession.audioBuffer,
-            coverUrl: editorSession.song.coverUrl,
-            returnToEditor: true,
-          });
-        }}
-        onPublished={() => {
-          setEditorSession(null);
-          setActiveTab('community');
-          void loadCommunity();
-        }}
-        onExit={() => setEditorSession(null)}
-      />
-    );
-  }
-
   const activeSkinConfig = getSkinConfig(mods.skinId, [...localCustomSkins, ...communitySkins]);
   const activeSkinUi = getSkinUiTheme(activeSkinConfig);
+
+  useEffect(() => {
+    document.documentElement.style.backgroundColor = activeSkinUi.bgBase;
+    document.body.style.backgroundColor = activeSkinUi.bgBase;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', activeSkinUi.bgBase);
+  }, [activeSkinUi.bgBase]);
 
   const cdItems: HalfCdSongItem[] = React.useMemo(() => {
     if (engine === 'osu') {
@@ -1870,6 +1805,85 @@ function BeatStageApp() {
     const idx = sonolusGroups.findIndex((g) => g.groupKey === selectedSonolusGroup?.groupKey);
     return idx >= 0 ? idx : 0;
   }, [engine, osuGroups, selectedOsuGroup, selectedOsuSet, sonolusGroups, selectedSonolusGroup]);
+
+  // 1. Active Gameplay Canvas
+  if (activeSession?.kind === 'osu') {
+    return (
+      <OsuCanvas
+        beatmap={activeSession.beatmap}
+        audioBuffer={activeSession.audioBuffer}
+        coverUrl={activeSession.coverUrl}
+        mods={mods}
+        onUpdateAudioOffset={(nextOffset) =>
+          setMods((m) => ({ ...m, audioOffsetMs: nextOffset }))
+        }
+        onFinish={handleGameFinish}
+        onExit={() => setActiveSession(null)}
+      />
+    );
+  }
+
+  if (activeSession?.kind === 'sekai') {
+    return (
+      <SekaiCanvas
+        chart={activeSession.chart}
+        audioBuffer={activeSession.audioBuffer}
+        title={activeSession.title}
+        artist={activeSession.artist}
+        difficulty={activeSession.difficulty}
+        coverUrl={activeSession.coverUrl}
+        mods={mods}
+        onUpdateAudioOffset={(nextOffset) =>
+          setMods((m) => ({ ...m, audioOffsetMs: nextOffset }))
+        }
+        onFinish={handleGameFinish}
+        onExit={() => setActiveSession(null)}
+      />
+    );
+  }
+
+  // 2. Active Play-to-Chart Editor
+  if (editorSession) {
+    return (
+      <ChartEditor
+        song={editorSession.song}
+        audioBuffer={editorSession.audioBuffer}
+        initialEngine={editorSession.initialEngine}
+        initialNotes={editorSession.initialNotes}
+        initialConnectors={editorSession.initialConnectors}
+        skinUi={activeSkinUi}
+        mods={mods}
+        user={user}
+        onPlayTestSekai={(chart, title, artist, diff) => {
+          setActiveSession({
+            kind: 'sekai',
+            chart,
+            audioBuffer: editorSession.audioBuffer,
+            title,
+            artist,
+            difficulty: diff,
+            coverUrl: editorSession.song.coverUrl,
+            returnToEditor: true,
+          });
+        }}
+        onPlayTestOsu={(beatmap) => {
+          setActiveSession({
+            kind: 'osu',
+            beatmap,
+            audioBuffer: editorSession.audioBuffer,
+            coverUrl: editorSession.song.coverUrl,
+            returnToEditor: true,
+          });
+        }}
+        onPublished={() => {
+          setEditorSession(null);
+          setActiveTab('community');
+          void loadCommunity();
+        }}
+        onExit={() => setEditorSession(null)}
+      />
+    );
+  }
 
   const handleCdSelectIndex = (idx: number) => {
     if (engine === 'osu') {
@@ -3687,8 +3701,9 @@ function BeatStageApp() {
           <button
             type="button"
             onClick={() => setActiveTab('community')}
+            style={activeTab === 'community' ? { color: activeSkinUi.accentPrimary } : undefined}
             className={`native-tap flex flex-col items-center justify-center h-full ${
-              activeTab === 'community' ? 'text-teal-300' : 'text-slate-400'
+              activeTab === 'community' ? '' : 'text-slate-400'
             }`}
           >
             <Globe2 className="w-[19px] h-[19px]" />
@@ -3697,8 +3712,9 @@ function BeatStageApp() {
           <button
             type="button"
             onClick={() => setActiveTab('history')}
+            style={activeTab === 'history' ? { color: activeSkinUi.accentPrimary } : undefined}
             className={`native-tap flex flex-col items-center justify-center h-full ${
-              activeTab === 'history' ? 'text-white' : 'text-slate-400'
+              activeTab === 'history' ? '' : 'text-slate-400'
             }`}
           >
             <Trophy className="w-[19px] h-[19px]" />
@@ -3707,8 +3723,9 @@ function BeatStageApp() {
           <button
             type="button"
             onClick={() => setActiveTab('settings')}
+            style={activeTab === 'settings' ? { color: activeSkinUi.accentPrimary } : undefined}
             className={`native-tap flex flex-col items-center justify-center h-full ${
-              activeTab === 'settings' ? 'text-white' : 'text-slate-400'
+              activeTab === 'settings' ? '' : 'text-slate-400'
             }`}
           >
             <SlidersHorizontal className="w-[19px] h-[19px]" />
@@ -3730,12 +3747,13 @@ function BeatStageApp() {
       {/* Local Import Modal */}
       {showImport && (
         <LocalImportModal
+          skinUi={activeSkinUi}
           onClose={() => setShowImport(false)}
           onPlayOsu={(beatmap, audioBuffer, coverUrl) => {
             setShowImport(false);
             launchPlaySession({ kind: 'osu', beatmap, audioBuffer, coverUrl });
           }}
-          onPlaySekai={(chart, audioBuffer, title, artist, difficulty) => {
+          onPlaySekai={(chart, audioBuffer, title, artist, difficulty, coverUrl = '') => {
             setShowImport(false);
             launchPlaySession({
               kind: 'sekai',
@@ -3744,8 +3762,12 @@ function BeatStageApp() {
               title,
               artist,
               difficulty,
-              coverUrl: '',
+              coverUrl,
             });
+          }}
+          onOpenEditor={(payload) => {
+            setShowImport(false);
+            setEditorSession(payload);
           }}
         />
       )}
