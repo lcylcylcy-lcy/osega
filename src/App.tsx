@@ -3265,42 +3265,44 @@ function BeatStageApp() {
                   borderColor: activeSkinUi.borderColor,
                 }}
               >
-                {/* Post-selection Multi-Singer Switcher (only shown once song is selected and has >1 singer/vocal) */}
+                {/* Post-selection Multi-Singer Switcher (pinned label + smooth horizontal swipe rail) */}
                 {engine === 'sekai' && activeSonolusVocals.length > 1 && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1 shrink-0">
                       <Mic2 className="w-3 h-3" style={{ color: activeSkinUi.accentPrimary }} />
                       歌手
                     </span>
-                    {activeSonolusVocals.map((v, vIdx) => {
-                      const isSel = vIdx === selectedVocalIdx;
-                      return (
-                        <button
-                          key={v.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedVocalIdx(vIdx);
-                            if (previewingUrl) togglePreview(v.bgmUrl);
-                          }}
-                          style={
-                            isSel
-                              ? {
-                                  backgroundColor: `${activeSkinUi.accentPrimary}28`,
-                                  borderColor: activeSkinUi.accentPrimary,
-                                  color: '#FFFFFF',
-                                }
-                              : undefined
-                          }
-                          className={`native-tap h-7 px-2.5 rounded-lg border text-[11px] font-semibold shrink-0 whitespace-nowrap ${
-                            isSel
-                              ? ''
-                              : 'bg-white/[0.045] border-white/[0.07] text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          {v.singers && v.singers !== v.caption ? v.singers : v.caption}
-                        </button>
-                      );
-                    })}
+                    <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-pan-x pr-1">
+                      {activeSonolusVocals.map((v, vIdx) => {
+                        const isSel = vIdx === selectedVocalIdx;
+                        return (
+                          <button
+                            key={v.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedVocalIdx(vIdx);
+                              if (previewingUrl) togglePreview(v.bgmUrl);
+                            }}
+                            style={
+                              isSel
+                                ? {
+                                    backgroundColor: `${activeSkinUi.accentPrimary}28`,
+                                    borderColor: activeSkinUi.accentPrimary,
+                                    color: '#FFFFFF',
+                                  }
+                                : undefined
+                            }
+                            className={`native-tap h-7 px-2.5 rounded-lg border text-[11px] font-semibold shrink-0 whitespace-nowrap ${
+                              isSel
+                                ? ''
+                                : 'bg-white/[0.045] border-white/[0.07] text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {v.singers && v.singers !== v.caption ? v.singers : v.caption}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 
@@ -3308,23 +3310,61 @@ function BeatStageApp() {
                   sonolusServer === 'untitled' &&
                   selectedSonolusGroup?.variants &&
                   selectedSonolusGroup.variants.length > 1 && (
-                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1 shrink-0">
                         <Mic2 className="w-3 h-3" style={{ color: activeSkinUi.accentPrimary }} />
                         版本
                       </span>
-                      {selectedSonolusGroup.variants.map((vr, vIdx) => {
-                        const isSel = vIdx === selectedSonolusVariantIdx;
+                      <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-pan-x pr-1">
+                        {selectedSonolusGroup.variants.map((vr, vIdx) => {
+                          const isSel = vIdx === selectedSonolusVariantIdx;
+                          return (
+                            <button
+                              key={vr.variantKey}
+                              type="button"
+                              onClick={() => handleSelectSonolusVariant(vIdx)}
+                              style={
+                                isSel
+                                  ? {
+                                      backgroundColor: `${activeSkinUi.accentPrimary}28`,
+                                      borderColor: activeSkinUi.accentPrimary,
+                                      color: '#FFFFFF',
+                                    }
+                                  : undefined
+                              }
+                              className={`native-tap h-7 px-2.5 rounded-lg border text-[11px] font-semibold shrink-0 whitespace-nowrap max-w-[160px] truncate ${
+                                isSel
+                                  ? ''
+                                  : 'bg-white/[0.045] border-white/[0.07] text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              {vr.singerLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                {engine === 'osu' && selectedOsuGroup && selectedOsuGroup.variants.length > 1 && (
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1 shrink-0">
+                      <Mic2 className="w-3 h-3" style={{ color: activeSkinUi.accentSecondary }} />
+                      歌手
+                    </span>
+                    <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-pan-x pr-1">
+                      {selectedOsuGroup.variants.map((variant) => {
+                        const isSel = selectedOsuSet?.id === variant.id;
                         return (
                           <button
-                            key={vr.variantKey}
+                            key={variant.id}
                             type="button"
-                            onClick={() => handleSelectSonolusVariant(vIdx)}
+                            onClick={() => handleSelectOsuSet(variant, true)}
                             style={
                               isSel
                                 ? {
-                                    backgroundColor: `${activeSkinUi.accentPrimary}28`,
-                                    borderColor: activeSkinUi.accentPrimary,
+                                    backgroundColor: `${activeSkinUi.accentSecondary}28`,
+                                    borderColor: activeSkinUi.accentSecondary,
                                     color: '#FFFFFF',
                                   }
                                 : undefined
@@ -3335,45 +3375,11 @@ function BeatStageApp() {
                                 : 'bg-white/[0.045] border-white/[0.07] text-slate-400 hover:text-white'
                             }`}
                           >
-                            {vr.singerLabel}
+                            {variant.artist}
                           </button>
                         );
                       })}
                     </div>
-                  )}
-
-                {engine === 'osu' && selectedOsuGroup && selectedOsuGroup.variants.length > 1 && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                    <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1 shrink-0">
-                      <Mic2 className="w-3 h-3" style={{ color: activeSkinUi.accentSecondary }} />
-                      歌手
-                    </span>
-                    {selectedOsuGroup.variants.map((variant) => {
-                      const isSel = selectedOsuSet?.id === variant.id;
-                      return (
-                        <button
-                          key={variant.id}
-                          type="button"
-                          onClick={() => handleSelectOsuSet(variant, true)}
-                          style={
-                            isSel
-                              ? {
-                                  backgroundColor: `${activeSkinUi.accentSecondary}28`,
-                                  borderColor: activeSkinUi.accentSecondary,
-                                  color: '#FFFFFF',
-                                }
-                              : undefined
-                          }
-                          className={`native-tap h-7 px-2.5 rounded-lg border text-[11px] font-semibold shrink-0 whitespace-nowrap max-w-[160px] truncate ${
-                            isSel
-                              ? ''
-                              : 'bg-white/[0.045] border-white/[0.07] text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          {variant.artist}
-                        </button>
-                      );
-                    })}
                   </div>
                 )}
 
@@ -3956,11 +3962,14 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
         <div className="px-5 compact-landscape:px-3.5 pb-6 compact-landscape:pb-3 space-y-4 compact-landscape:space-y-2">
           {selectedOsuGroup && selectedOsuGroup.variants.length > 1 && (
             <div className="space-y-1.5">
-              <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
-                <Mic2 className="w-3.5 h-3.5" style={{ color: skinUi.accentSecondary }} />
-                歌手 / 版本切換（共 {selectedOsuGroup.variants.length} 個版本）
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
+                  <Mic2 className="w-3.5 h-3.5" style={{ color: skinUi.accentSecondary }} />
+                  歌手 / 版本切換（共 {selectedOsuGroup.variants.length} 個版本）
+                </div>
+                <span className="text-[10px] text-slate-500 shrink-0">左右滑動選擇</span>
               </div>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto no-scrollbar touch-pan-x pb-0.5">
                 {selectedOsuGroup.variants.map((variant) => {
                   const isSel = selectedOsuSet.id === variant.id;
                   return (
@@ -3978,7 +3987,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
                             }
                           : { borderRadius: skinUi.radiusButton }
                       }
-                      className={`native-tap px-3 py-1.5 border text-xs font-semibold transition-colors ${
+                      className={`native-tap px-3 py-1.5 border text-xs font-semibold transition-colors shrink-0 whitespace-nowrap max-w-[210px] truncate ${
                         isSel
                           ? ''
                           : 'bg-white/[0.04] border-white/[0.08] text-slate-300 hover:bg-white/10'
@@ -4205,14 +4214,17 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
       </div>
 
       <div className="px-5 compact-landscape:px-3.5 pb-6 compact-landscape:pb-3 space-y-4 compact-landscape:space-y-2">
-        {/* Post-Selection Singer / Vocal Switcher for SEKAI */}
+        {/* Post-Selection Singer / Vocal Switcher for SEKAI (Horizontal swipeable rail) */}
         {activeSonolusVocals.length > 1 && (
           <div className="space-y-1.5">
-            <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
-              <Mic2 className="w-3.5 h-3.5" style={{ color: skinUi.accentPrimary }} />
-              歌手 / 演唱版本切換（共 {activeSonolusVocals.length} 種音源）
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
+                <Mic2 className="w-3.5 h-3.5" style={{ color: skinUi.accentPrimary }} />
+                歌手 / 演唱版本切換（共 {activeSonolusVocals.length} 種音源）
+              </div>
+              <span className="text-[10px] text-slate-500 shrink-0">左右滑動選擇</span>
             </div>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto no-scrollbar touch-pan-x pb-0.5">
               {activeSonolusVocals.map((v, vIdx) => {
                 const isSel = vIdx === selectedVocalIdx;
                 return (
@@ -4230,7 +4242,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
                           }
                         : { borderRadius: skinUi.radiusButton }
                     }
-                    className={`native-tap px-3 py-1.5 border text-xs font-semibold transition-colors ${
+                    className={`native-tap px-3 py-1.5 border text-xs font-semibold transition-colors shrink-0 whitespace-nowrap ${
                       isSel
                         ? ''
                         : 'bg-white/[0.04] border-white/[0.08] text-slate-300 hover:bg-white/10'
@@ -4244,14 +4256,17 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
           </div>
         )}
 
-        {/* Post-Selection Variant Switcher for Untitled */}
+        {/* Post-Selection Variant Switcher for Untitled (Horizontal swipeable rail) */}
         {selectedSonolusGroup.variants && selectedSonolusGroup.variants.length > 1 && (
           <div className="space-y-1.5">
-            <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
-              <Mic2 className="w-3.5 h-3.5" style={{ color: skinUi.accentPrimary }} />
-              歌手 / 譜師版本切換（共 {selectedSonolusGroup.variants.length} 個版本）
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
+                <Mic2 className="w-3.5 h-3.5" style={{ color: skinUi.accentPrimary }} />
+                歌手 / 譜師版本切換（共 {selectedSonolusGroup.variants.length} 個版本）
+              </div>
+              <span className="text-[10px] text-slate-500 shrink-0">左右滑動選擇</span>
             </div>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto no-scrollbar touch-pan-x pb-0.5">
               {selectedSonolusGroup.variants.map((vr, vIdx) => {
                 const isSel = vIdx === selectedSonolusVariantIdx;
                 return (
@@ -4269,7 +4284,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
                           }
                         : { borderRadius: skinUi.radiusButton }
                     }
-                    className={`native-tap px-3 py-1.5 border text-xs font-semibold transition-colors ${
+                    className={`native-tap px-3 py-1.5 border text-xs font-semibold transition-colors shrink-0 whitespace-nowrap max-w-[210px] truncate ${
                       isSel
                         ? ''
                         : 'bg-white/[0.04] border-white/[0.08] text-slate-300 hover:bg-white/10'
