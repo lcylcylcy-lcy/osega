@@ -63,20 +63,33 @@ if (typeof window !== 'undefined') {
 }
 
 if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-  const hadController = Boolean(navigator.serviceWorker.controller);
-  let refreshing = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (hadController && !refreshing) {
-      refreshing = true;
-      window.location.reload();
-    }
-  });
-  registerSW({
-    immediate: true,
-    onRegisterError() {
-      // Ignore service worker registration errors in restricted iframe/private contexts
-    },
-  });
+  if (import.meta.env.PROD) {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let refreshing = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController && !refreshing) {
+        refreshing = true;
+        window.location.reload();
+      }
+    });
+    registerSW({
+      immediate: true,
+      onRegisterError() {
+        // Ignore service worker registration errors in restricted iframe/private contexts
+      },
+    });
+  } else {
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => {
+        for (const reg of regs) {
+          if (reg.active?.scriptURL.includes('dev-sw') || reg.installing?.scriptURL.includes('dev-sw')) {
+            void reg.unregister();
+          }
+        }
+      })
+      .catch(() => {});
+  }
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

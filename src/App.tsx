@@ -676,6 +676,13 @@ function BeatStageApp() {
           setIsStaticHost(false);
           items = json.items || [];
           pageCount = typeof json.pageCount === 'number' ? json.pageCount : 1;
+          if (serverKey === 'sekai' && searchQuery.trim() && items.length === 0) {
+            const fallbackRes = await searchStaticSekaiLibrary(searchQuery, safePage);
+            if (fallbackRes.items.length > 0) {
+              items = fallbackRes.items;
+              pageCount = fallbackRes.pageCount;
+            }
+          }
         } catch (err) {
           if (err instanceof BackendUnavailableError) {
             setIsStaticHost(true);
