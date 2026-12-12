@@ -2504,7 +2504,7 @@ function BeatStageApp() {
           borderColor: activeSkinUi.borderColor,
         }}
       >
-        <div className="max-w-7xl mx-auto px-2.5 sm:px-5 h-12 sm:h-14 compact-landscape:h-11 flex items-center justify-between gap-1.5 sm:gap-3">
+        <div className="max-w-7xl mx-auto px-2.5 sm:px-5 h-12 sm:h-14 compact-landscape:h-11 flex items-center justify-between gap-2 sm:gap-3">
           <div className="flex items-center gap-1.5 shrink-0">
             <img
               src={`${import.meta.env.BASE_URL}icon.png`}
@@ -2512,99 +2512,121 @@ function BeatStageApp() {
               className="w-7 h-7 sm:w-8 sm:h-8 compact-landscape:w-6 compact-landscape:h-6 rounded-[9px] shadow-sm border object-cover"
               style={{ borderColor: activeSkinUi.borderColor }}
             />
-            <span className="hidden sm:inline font-display text-base sm:text-lg compact-landscape:text-sm font-black tracking-tight text-white whitespace-nowrap">
+            <span className="hidden xl:inline font-display text-base lg:text-lg font-black tracking-tight text-white whitespace-nowrap">
               Osega
             </span>
           </div>
 
-          <nav className="hidden wide:flex flex-1 min-w-0 justify-center items-center gap-1 sm:gap-1.5 lg:gap-3 text-[11px] lg:text-xs font-semibold">
-            {(
-              [
-                {
-                  key: 'sekai',
-                  label: 'SEKAI',
-                  icon: Music,
-                  active: activeTab === 'library' && engine === 'sekai',
-                  color: activeSkinUi.accentPrimary,
-                  onClick: () => {
-                    setEngine('sekai');
-                    setActiveTab('library');
+          <nav
+            aria-label="主導覽"
+            className="hidden wide:flex flex-1 min-w-0 overflow-x-auto no-scrollbar items-center"
+          >
+            <div className="mx-auto flex items-center gap-1.5 sm:gap-2 px-1">
+              {(
+                [
+                  {
+                    key: 'sekai',
+                    label: '世界企劃 SEKAI',
+                    icon: Music,
+                    active: activeTab === 'library' && engine === 'sekai',
+                    color: activeSkinUi.accentPrimary,
+                    badge: 0,
+                    onClick: () => {
+                      setEngine('sekai');
+                      setActiveTab('library');
+                    },
                   },
-                },
-                {
-                  key: 'osu',
-                  label: 'osu!',
-                  icon: Disc3,
-                  active: activeTab === 'library' && engine === 'osu',
-                  color: activeSkinUi.accentSecondary,
-                  onClick: () => {
-                    setEngine('osu');
-                    setActiveTab('library');
+                  {
+                    key: 'osu',
+                    label: 'osu! 曲庫',
+                    icon: Disc3,
+                    active: activeTab === 'library' && engine === 'osu',
+                    color: activeSkinUi.accentSecondary,
+                    badge: 0,
+                    onClick: () => {
+                      setEngine('osu');
+                      setActiveTab('library');
+                    },
                   },
-                },
-                {
-                  key: 'local',
-                  label: localSongGroups.length > 0 ? `匯入自製(${localSongGroups.length})` : '匯入自製',
-                  icon: FolderOpen,
-                  active: activeTab === 'local',
-                  color: activeSkinUi.accentPrimary,
-                  onClick: () => setActiveTab('local'),
-                },
-                {
-                  key: 'community',
-                  label: '社群譜',
-                  icon: Globe2,
-                  active: activeTab === 'community',
-                  color: activeSkinUi.accentPrimary,
-                  onClick: () => setActiveTab('community'),
-                },
-                {
-                  key: 'history',
-                  label: '紀錄',
-                  icon: Trophy,
-                  active: activeTab === 'history',
-                  color: activeSkinUi.accentPrimary,
-                  onClick: () => setActiveTab('history'),
-                },
-                {
-                  key: 'settings',
-                  label: '皮膚',
-                  icon: SlidersHorizontal,
-                  active: activeTab === 'settings',
-                  color: activeSkinUi.accentPrimary,
-                  onClick: () => setActiveTab('settings'),
-                },
-              ] as const
-            ).map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={item.onClick}
-                  style={
-                    item.active
-                      ? {
-                          color: item.color,
-                          backgroundColor: `${item.color}18`,
-                          borderColor: `${item.color}55`,
-                        }
-                      : undefined
-                  }
-                  className={`native-tap px-2 lg:px-3 py-1.5 rounded-xl border transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 ${
-                    item.active
-                      ? 'font-bold'
-                      : 'border-transparent text-slate-400 hover:text-white hover:bg-white/[0.05]'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
+                  {
+                    key: 'local',
+                    label:
+                      localSongGroups.length > 0
+                        ? `匯入與自製 (${localSongGroups.length})`
+                        : '匯入與自製',
+                    icon: FolderOpen,
+                    active: activeTab === 'local',
+                    color: activeSkinUi.accentPrimary,
+                    badge: localSongGroups.length,
+                    onClick: () => setActiveTab('local'),
+                  },
+                  {
+                    key: 'community',
+                    label: '社群自製譜',
+                    icon: Globe2,
+                    active: activeTab === 'community',
+                    color: activeSkinUi.accentPrimary,
+                    badge: 0,
+                    onClick: () => setActiveTab('community'),
+                  },
+                  {
+                    key: 'history',
+                    label: '遊玩紀錄',
+                    icon: Trophy,
+                    active: activeTab === 'history',
+                    color: activeSkinUi.accentPrimary,
+                    badge: 0,
+                    onClick: () => setActiveTab('history'),
+                  },
+                  {
+                    key: 'settings',
+                    label: '皮膚與設定',
+                    icon: SlidersHorizontal,
+                    active: activeTab === 'settings',
+                    color: activeSkinUi.accentPrimary,
+                    badge: 0,
+                    onClick: () => setActiveTab('settings'),
+                  },
+                ] as const
+              ).map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={item.onClick}
+                    title={item.label}
+                    aria-label={item.label}
+                    aria-current={item.active ? 'page' : undefined}
+                    style={
+                      item.active
+                        ? {
+                            color: item.color,
+                            backgroundColor: `${item.color}20`,
+                            borderColor: `${item.color}66`,
+                          }
+                        : undefined
+                    }
+                    className={`native-tap relative w-9 h-8 sm:w-10 sm:h-9 compact-landscape:w-8 compact-landscape:h-8 rounded-xl border transition-colors shrink-0 flex items-center justify-center ${
+                      item.active
+                        ? ''
+                        : 'border-transparent text-slate-400 hover:text-white hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <Icon className="w-[17px] h-[17px] shrink-0" />
+                    {item.badge > 0 && (
+                      <span
+                        className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
+                        style={{ backgroundColor: item.color }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </nav>
 
-          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setSkinPickerOpen(true)}
@@ -2612,22 +2634,20 @@ function BeatStageApp() {
                 borderColor: `${activeSkinUi.accentPrimary}50`,
                 backgroundColor: `${activeSkinUi.accentPrimary}18`,
               }}
-              className="min-h-[34px] sm:min-h-[36px] px-2 sm:px-2.5 py-1 rounded-xl border hover:bg-white/10 text-xs font-semibold text-white flex items-center gap-1 transition-colors whitespace-nowrap"
-              title="快速切換與管理多皮膚"
+              className="w-9 h-8 sm:w-9 sm:h-9 compact-landscape:w-8 compact-landscape:h-8 rounded-xl border hover:bg-white/10 text-white flex items-center justify-center transition-colors shrink-0"
+              title={`皮膚：${activeSkinConfig.name}`}
+              aria-label={`皮膚：${activeSkinConfig.name}`}
             >
-              <Palette className="w-3.5 h-3.5 shrink-0" style={{ color: activeSkinUi.accentPrimary }} />
-              <span className="hidden lg:inline max-w-[84px] truncate">
-                {activeSkinConfig.name.split(' ')[0]}
-              </span>
-              <span className="lg:hidden wide:hidden">皮膚</span>
+              <Palette className="w-4 h-4 shrink-0" style={{ color: activeSkinUi.accentPrimary }} />
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('settings')}
-              className="min-h-[34px] sm:min-h-[36px] px-2 sm:px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-400/30 hover:bg-amber-500/25 text-xs font-mono-num font-bold text-amber-300 flex items-center gap-1 transition-colors whitespace-nowrap"
+              className="h-8 sm:h-9 compact-landscape:h-8 px-2 sm:px-2.5 rounded-xl bg-amber-500/15 border border-amber-400/30 hover:bg-amber-500/25 text-xs font-mono-num font-bold text-amber-300 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
               title="前往皮膚商店與工坊"
+              aria-label={`金幣 ${wallet.coins}`}
             >
-              <Coins className="w-3.5 h-3.5 text-amber-400" />
+              <Coins className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               <span>{wallet.coins}</span>
             </button>
             <PWAInstallButton />
@@ -2646,32 +2666,25 @@ function BeatStageApp() {
                     });
                   }
                 }}
-                className="min-h-[34px] sm:min-h-[36px] px-2 sm:px-2.5 py-1 rounded-xl bg-white/5 hover:bg-white/15 text-xs font-medium text-slate-200 flex items-center gap-1 transition-colors whitespace-nowrap"
-                title={user ? user.displayName || '已登入' : 'Google 登入'}
+                className="w-9 h-8 sm:w-9 sm:h-9 compact-landscape:w-8 compact-landscape:h-8 rounded-xl bg-white/5 hover:bg-white/15 text-slate-200 flex items-center justify-center transition-colors shrink-0"
+                title={user ? `${user.displayName || '已登入'}（點擊登出）` : 'Google 登入'}
+                aria-label={user ? '登出 Google 帳號' : 'Google 登入'}
               >
                 {user ? (
-                  <>
-                    <LogOut className="w-3.5 h-3.5 text-slate-400" />
-                    <span className="hidden lg:inline max-w-[78px] truncate">
-                      {user.displayName || '已登入'}
-                    </span>
-                  </>
+                  <LogOut className="w-4 h-4 text-slate-300" />
                 ) : (
-                  <>
-                    <LogIn className="w-3.5 h-3.5 text-teal-400" />
-                    <span className="hidden sm:inline">登入</span>
-                  </>
+                  <LogIn className="w-4 h-4 text-teal-400" />
                 )}
               </button>
             )}
             <button
               type="button"
               onClick={() => setShowImport(true)}
-              className="min-h-[34px] sm:min-h-[36px] px-2.5 sm:px-3 py-1 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+              className="w-9 h-8 sm:w-9 sm:h-9 compact-landscape:w-8 compact-landscape:h-8 rounded-xl bg-white/10 hover:bg-white/15 text-white flex items-center justify-center transition-colors shrink-0"
+              title="匯入譜面 / 音樂"
+              aria-label="匯入譜面 / 音樂"
             >
-              <Upload className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">匯入譜面</span>
-              <span className="lg:hidden">匯入</span>
+              <Upload className="w-4 h-4" />
             </button>
           </div>
         </div>
