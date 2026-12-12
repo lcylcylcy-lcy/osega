@@ -653,15 +653,61 @@ function BeatStageApp() {
       const safePage = Math.max(0, page);
       const hasCustomBackend = Boolean(customApiBase || ENV_API_BASE);
 
+      const trimmedQuery = searchQuery.trim();
+      const useStaticDirect =
+        (isStaticHost && !hasCustomBackend) ||
+        (IS_KNOWN_STATIC_HOST && !customApiBase);
+
       let items: SonolusLevelItem[] = [];
       let pageCount = 1;
-      if (isStaticHost && !hasCustomBackend) {
-        const res =
-          serverKey === 'sekai'
-            ? await searchStaticSekaiLibrary(searchQuery, safePage)
-            : await searchStaticUntitledLibrary(searchQuery, safePage);
-        items = res.items;
-        pageCount = res.pageCount;
+      if (useStaticDirect) {
+        try {
+          const res =
+            serverKey === 'sekai'
+              ? await searchStaticSekaiLibrary(searchQuery, safePage)
+              : await searchStaticUntitledLibrary(searchQuery, safePage);
+          items = res.items;
+          pageCount = res.pageCount;
+
+          // If static SEKAI search yields 0 hits for a localized query (e.g. EN/TC title),
+          // only accept the hosted backend response if it actually filtered (<400 pages).
+          if (serverKey === 'sekai' && trimmedQuery && items.length === 0 && hasCustomBackend) {
+            try {
+              const params = new URLSearchParams({
+                server: serverKey,
+                q: searchQuery,
+                page: String(safePage),
+              });
+              const json = await fetchJsonSafe<{ pageCount?: number; items?: SonolusLevelItem[] }>(
+                apiUrl(`/api/sonolus/search?${params.toString()}`),
+                '搜尋世界企劃曲庫失敗'
+              );
+              const pc = typeof json.pageCount === 'number' ? json.pageCount : 1;
+              if (Array.isArray(json.items) && json.items.length > 0 && pc < 400) {
+                items = json.items;
+                pageCount = pc;
+              }
+            } catch {
+              // Keep static empty result if fallback backend is sleeping or unavailable
+            }
+          }
+        } catch (staticErr) {
+          if (hasCustomBackend) {
+            const params = new URLSearchParams({
+              server: serverKey,
+              q: searchQuery,
+              page: String(safePage),
+            });
+            const json = await fetchJsonSafe<{ pageCount?: number; items?: SonolusLevelItem[] }>(
+              apiUrl(`/api/sonolus/search?${params.toString()}`),
+              '搜尋世界企劃曲庫失敗'
+            );
+            items = json.items || [];
+            pageCount = typeof json.pageCount === 'number' ? json.pageCount : 1;
+          } else {
+            throw staticErr;
+          }
+        }
       } else {
         try {
           const params = new URLSearchParams({
@@ -676,9 +722,22 @@ function BeatStageApp() {
           setIsStaticHost(false);
           items = json.items || [];
           pageCount = typeof json.pageCount === 'number' ? json.pageCount : 1;
-          if (serverKey === 'sekai' && searchQuery.trim() && items.length === 0) {
-            const fallbackRes = await searchStaticSekaiLibrary(searchQuery, safePage);
-            if (fallbackRes.items.length > 0) {
+          // Guard against empty results OR an outdated backend ignoring keywords and returning all pages
+          const backendIgnoredQuery =
+            Boolean(trimmedQuery) &&
+            (items.length === 0 ||
+              (serverKey === 'sekai' && pageCount >= 400) ||
+              (serverKey === 'untitled' && pageCount >= 100));
+          if (backendIgnoredQuery) {
+            const fallbackRes =
+              serverKey === 'sekai'
+                ? await searchStaticSekaiLibrary(searchQuery, safePage)
+                : await searchStaticUntitledLibrary(searchQuery, safePage);
+            if (
+              fallbackRes.items.length > 0 ||
+              (serverKey === 'sekai' && pageCount >= 400) ||
+              (serverKey === 'untitled' && pageCount >= 100)
+            ) {
               items = fallbackRes.items;
               pageCount = fallbackRes.pageCount;
             }
@@ -920,17 +979,32 @@ function BeatStageApp() {
       let audioRes: Response;
 
       if (isDirectSus) {
-        const useBackendProxy = !isStaticHost || hasCustomBackend;
+        const isDirectSekaiStorage =
+          selectedSonolus.dataUrl.includes('storage.sekai.best') &&
+          selectedSonolus.bgmUrl.includes('storage.sekai.best');
+        const useBackendProxy = (!isStaticHost || hasCustomBackend) && !isDirectSekaiStorage;
         const chartFetchUrl = useBackendProxy
           ? apiUrl(`/api/proxy?url=${encodeURIComponent(selectedSonolus.dataUrl)}`)
           : selectedSonolus.dataUrl;
         const bgmFetchUrl = useBackendProxy
           ? apiUrl(`/api/proxy?url=${encodeURIComponent(selectedSonolus.bgmUrl)}`)
           : selectedSonolus.bgmUrl;
-        const [chartRes, bgmRes] = await Promise.all([
+        let [chartRes, bgmRes] = await Promise.all([
           fetch(chartFetchUrl, { referrerPolicy: 'no-referrer', cache: 'no-store' }),
           fetch(bgmFetchUrl, { referrerPolicy: 'no-referrer', cache: 'no-store' }),
         ]);
+        if ((!chartRes.ok || !bgmRes.ok) && hasCustomBackend && !useBackendProxy) {
+          [chartRes, bgmRes] = await Promise.all([
+            fetch(apiUrl(`/api/proxy?url=${encodeURIComponent(selectedSonolus.dataUrl)}`), {
+              referrerPolicy: 'no-referrer',
+              cache: 'no-store',
+            }),
+            fetch(apiUrl(`/api/proxy?url=${encodeURIComponent(selectedSonolus.bgmUrl)}`), {
+              referrerPolicy: 'no-referrer',
+              cache: 'no-store',
+            }),
+          ]);
+        }
         if (!chartRes.ok) throw new Error(`無法下載世界企劃譜面資料（HTTP ${chartRes.status}）`);
         parsed = parseSusChart(await chartRes.text(), selectedSonolus.bgmOffsetSec || 0);
         audioRes = bgmRes;

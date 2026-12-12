@@ -106,6 +106,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
   const judgedNotesRef = useRef<Set<string>>(new Set());
   const scanCursorRef = useRef(0);
   const pointersRef = useRef<Map<number, PointerTouch>>(new Map());
+  const frameTouchSnapshotsRef = useRef<Array<{ laneMin: number; laneMax: number; timeMs: number }>>([]);
   const laneFlashesRef = useRef<Map<number, { timeMs: number; color: string }>>(new Map());
   const burstsRef = useRef<HitBurst[]>([]);
   const particlesRef = useRef<CanvasParticle[]>([]);
@@ -324,6 +325,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     judgedNotesRef.current.clear();
     scanCursorRef.current = 0;
     pointersRef.current.clear();
+    frameTouchSnapshotsRef.current = [];
     laneFlashesRef.current.clear();
     burstsRef.current = [];
     particlesRef.current = [];
@@ -535,78 +537,129 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     songMs: number
   ): { hit: boolean; hitFlick: boolean } => {
     if (mods.autoPlay || pausedRef.current) return { hit: false, hitFlick: false };
-    const windowGood = isFlickEvent ? 145 : 132;
+    const windowMax = isFlickEvent ? 155 : 155;
     const tapCenter = (laneMin + laneMax) * 0.5;
     let hit = false;
     let hitFlick = false;
 
+    // Independently consume any overlapping trace / slide_tick in the immediate window
+    // so fast taps (<1 frame) or simultaneous tap+trace chords never eat traces/ticks.
+    for (let i = scanCursorRef.current; i < chart.notes.length; i++) {
+      const note = chart.notes[i];
+      if (judgedNotesRef.current.has(note.id)) continue;
+      const dt = note.timeMs - songMs;
+      if (dt > 68) break;
+      if (dt < -68) continue;
+      const isTickOrTrace = note.kind.includes('tick') || note.kind.includes('trace');
+      if (!isTickOrTrace) continue;
+      const nLane = getNoteLane(note);
+      const halfW = note.size + 1.2;
+      if (laneMax < nLane - halfW || laneMin > nLane + halfW) continue;
+      applyJudgement(note, 'PERFECT', songMs, 0);
+      hit = true;
+    }
+
     if (isFlickEvent) {
+      // Collect matching flick notes; hit earliest flick (plus any simultaneous chord flicks <= 22ms)
+      // without letting one swipe prematurely consume a later sequential flick in a stream!
+      const flickCandidates: Array<{ note: SekaiNote; dt: number; laneDist: number }> = [];
       for (let i = scanCursorRef.current; i < chart.notes.length; i++) {
         const note = chart.notes[i];
         if (judgedNotesRef.current.has(note.id)) continue;
         const dt = note.timeMs - songMs;
-        if (dt > windowGood) break;
-        if (dt < -windowGood) continue;
-        if (note.kind === 'damage') continue;
+        if (dt > windowMax) break;
+        if (dt < -windowMax) continue;
+        if (!note.kind.includes('flick')) continue;
 
         const nLane = getNoteLane(note);
-        const isFlickNote = note.kind.includes('flick');
-        // Never allow slide_end (non-flick release) to be accidentally eaten by finger wiggle/move!
-        const isSlideTickOrTrace =
-          note.kind.includes('tick') || note.kind.includes('trace');
-
-        if (!isFlickNote && !isSlideTickOrTrace) continue;
-
-        const halfW = note.size + (isFlickNote ? 1.25 : 1.15);
+        const halfW = note.size + 1.35;
         if (laneMax < nLane - halfW || laneMin > nLane + halfW) continue;
 
-        const absDt = Math.abs(dt);
-        let label: JudgementLabel = 'GOOD';
-        if (absDt <= (isFlickNote ? 65 : 58)) label = 'PERFECT';
-        else if (absDt <= (isFlickNote ? 105 : 96)) label = 'GREAT';
+        flickCandidates.push({ note, dt, laneDist: Math.abs(tapCenter - nLane) });
+      }
 
-        applyJudgement(note, label, songMs, dt);
-        hit = true;
-        if (isFlickNote) hitFlick = true;
+      if (flickCandidates.length > 0) {
+        const earliestTime = flickCandidates[0].note.timeMs;
+        for (const cand of flickCandidates) {
+          // Only judge multiple flicks in one swipe if they are simultaneous (chord <= 22ms)
+          if (cand.note.timeMs - earliestTime > 22) break;
+          const absDt = Math.abs(cand.dt);
+          let label: JudgementLabel = 'BAD';
+          if (absDt <= 68) label = 'PERFECT';
+          else if (absDt <= 112) label = 'GREAT';
+          else if (absDt <= 145) label = 'GOOD';
+          applyJudgement(cand.note, label, songMs, cand.dt);
+          hit = true;
+          hitFlick = true;
+        }
       }
       return { hit, hitFlick };
     }
 
-    // For discrete taps/downs: pick the best matching note (prioritizing taps/starts/traces over slide_ends)
-    let bestNote: SekaiNote | null = null;
-    let bestDt = 0;
-    let bestScore = Infinity;
+    // For discrete taps/downs: evaluate each note independently.
+    // Prioritize: (1) non-release over slide_end, (2) direct hitbox over edge forgiveness,
+    // (3) EARLIEST unjudged note in time for streams/jacks (>22ms apart) so later notes never steal earlier ones,
+    // (4) closest lane distance for simultaneous chords (<=22ms apart).
+    interface TapCandidate {
+      note: SekaiNote;
+      dt: number;
+      laneDist: number;
+      inDirectBody: boolean;
+      isRelease: boolean;
+    }
+    let best: TapCandidate | null = null;
 
     for (let i = scanCursorRef.current; i < chart.notes.length; i++) {
       const note = chart.notes[i];
       if (judgedNotesRef.current.has(note.id)) continue;
       const dt = note.timeMs - songMs;
-      if (dt > windowGood) break;
-      if (dt < -windowGood) continue;
+      if (dt > windowMax) break;
+      if (dt < -windowMax) continue;
       if (note.kind === 'damage') continue;
       if (note.kind.includes('flick')) continue;
+      if (note.kind.includes('tick') || note.kind.includes('trace')) continue;
 
       const nLane = getNoteLane(note);
-      const halfW = note.size + 1.05;
+      const halfW = note.size + 1.15;
       if (laneMax < nLane - halfW || laneMin > nLane + halfW) continue;
 
       const laneDist = Math.abs(tapCenter - nLane);
+      const inDirectBody =
+        laneMax >= nLane - (note.size + 0.35) && laneMin <= nLane + (note.size + 0.35);
       const isRelease = note.kind === 'slide_end' || note.kind === 'critical_slide_end';
-      const priorityBias = isRelease ? 45 : 0;
-      const score = Math.abs(dt) + laneDist * 20 + priorityBias;
-      if (score < bestScore) {
-        bestScore = score;
-        bestNote = note;
-        bestDt = dt;
+      const cand: TapCandidate = { note, dt, laneDist, inDirectBody, isRelease };
+
+      if (!best) {
+        best = cand;
+        continue;
+      }
+      if (cand.isRelease !== best.isRelease) {
+        if (!cand.isRelease) best = cand;
+        continue;
+      }
+      if (cand.inDirectBody !== best.inDirectBody) {
+        if (cand.inDirectBody) best = cand;
+        continue;
+      }
+      const timeGap = cand.note.timeMs - best.note.timeMs;
+      if (Math.abs(timeGap) > 22) {
+        if (timeGap < 0) best = cand;
+      } else if (
+        cand.laneDist < best.laneDist - 0.05 ||
+        (Math.abs(cand.laneDist - best.laneDist) <= 0.05 &&
+          Math.abs(cand.dt) < Math.abs(best.dt))
+      ) {
+        best = cand;
       }
     }
 
-    if (bestNote) {
-      const absDt = Math.abs(bestDt);
-      let label: JudgementLabel = 'GOOD';
-      if (absDt <= 56) label = 'PERFECT';
-      else if (absDt <= 96) label = 'GREAT';
-      applyJudgement(bestNote, label, songMs, bestDt);
+    if (best) {
+      const absDt = Math.abs(best.dt);
+      let label: JudgementLabel = 'BAD';
+      if (absDt <= 58) label = 'PERFECT';
+      else if (absDt <= 98) label = 'GREAT';
+      else if (absDt <= 132) label = 'GOOD';
+      applyJudgement(best.note, label, songMs, best.dt);
       hit = true;
     }
 
@@ -834,12 +887,24 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
           const isSlideEnd =
             note.kind === 'slide_end' || note.kind === 'critical_slide_end';
 
-          if (isTickOrTrace && Math.abs(songMs - note.timeMs) <= 58) {
+          if (isTickOrTrace && Math.abs(songMs - note.timeMs) <= 62) {
             let touched = false;
             for (const p of pointersRef.current.values()) {
               if (Math.abs(p.lane - nLane) <= halfW) {
                 touched = true;
                 break;
+              }
+            }
+            if (!touched) {
+              for (const snap of frameTouchSnapshotsRef.current) {
+                if (
+                  Math.abs(snap.timeMs - note.timeMs) <= 68 &&
+                  snap.laneMax >= nLane - halfW &&
+                  snap.laneMin <= nLane + halfW
+                ) {
+                  touched = true;
+                  break;
+                }
               }
             }
             if (touched) {
@@ -864,10 +929,15 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
             }
           }
 
-          const missAfter = isSlideEnd ? 175 : note.kind.includes('flick') ? 155 : 145;
+          const missAfter = isSlideEnd ? 175 : 155;
           if (songMs > note.timeMs + missAfter) {
             applyJudgement(note, 'MISS', songMs, 0);
           }
+        }
+        if (frameTouchSnapshotsRef.current.length > 0) {
+          frameTouchSnapshotsRef.current = frameTouchSnapshotsRef.current.filter(
+            (s) => songMs - s.timeMs <= 80
+          );
         }
       }
 
@@ -1968,16 +2038,12 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // ignore synthetic pointer events
-    }
     if (!audioScheduledRef.current && !pausedRef.current) {
       handleUnlockAudio();
     }
     const lane = clientToLane(e.clientX, e.clientY);
     const now = performance.now();
+    const songMs = currentSongMs();
     pointersRef.current.set(e.pointerId, {
       id: e.pointerId,
       lane,
@@ -1998,7 +2064,8 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       downTimeMs: now,
       lastFlickHitMs: -99999,
     });
-    checkTouchHits(lane, lane, false, currentSongMs());
+    frameTouchSnapshotsRef.current.push({ laneMin: lane, laneMax: lane, timeMs: songMs });
+    checkTouchHits(lane, lane, false, songMs);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -2039,14 +2106,16 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     const distTrail = Math.hypot(dxTrail, dyTrail);
     const songMs = currentSongMs();
 
-    const isSwipe =
-      dyAnchor < -11 ||
-      dyTrail < -12 ||
-      distAnchor > 17 ||
-      distTrail > 19 ||
-      (speed > 0.28 && stepDist > 3.5);
+    frameTouchSnapshotsRef.current.push({ laneMin, laneMax, timeMs: songMs });
 
-    if (isSwipe && songMs - ptr.lastFlickHitMs >= 30) {
+    const isSwipe =
+      dyAnchor < -8 ||
+      dyTrail < -9 ||
+      distAnchor > 12 ||
+      distTrail > 13 ||
+      (speed > 0.2 && stepDist > 2.5);
+
+    if (isSwipe && songMs - ptr.lastFlickHitMs >= 16) {
       const { hitFlick } = checkTouchHits(laneMin, laneMax, true, songMs);
       if (hitFlick) {
         ptr.lastFlickHitMs = songMs;
@@ -2055,14 +2124,14 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
         ptr.trailX = e.clientX;
         ptr.trailY = e.clientY;
         ptr.trailTime = now;
-      } else if (distAnchor > 22) {
+      } else if (distAnchor > 18) {
         // Keep anchor trailing closely behind curved/long holds so subsequent flicks always register
-        ptr.anchorX = e.clientX - (dxAnchor / distAnchor) * 8;
-        ptr.anchorY = e.clientY - (dyAnchor / distAnchor) * 8;
+        ptr.anchorX = e.clientX - (dxAnchor / distAnchor) * 6;
+        ptr.anchorY = e.clientY - (dyAnchor / distAnchor) * 6;
       }
     }
 
-    if (now - ptr.trailTime >= 65) {
+    if (now - ptr.trailTime >= 60) {
       ptr.trailX = ptr.lastX;
       ptr.trailY = ptr.lastY;
       ptr.trailTime = now;
@@ -2088,12 +2157,12 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       const stepDist = Math.hypot(e.clientX - ptr.lastX, e.clientY - ptr.lastY);
 
       if (
-        songMs - ptr.lastFlickHitMs >= 30 &&
-        (dyAnchor < -8 ||
-          dyTrail < -9 ||
-          Math.hypot(dxAnchor, dyAnchor) > 12 ||
-          Math.hypot(dxTrail, dyTrail) > 13 ||
-          stepDist > 5)
+        songMs - ptr.lastFlickHitMs >= 16 &&
+        (dyAnchor < -6 ||
+          dyTrail < -7 ||
+          Math.hypot(dxAnchor, dyAnchor) > 9 ||
+          Math.hypot(dxTrail, dyTrail) > 10 ||
+          stepDist > 4)
       ) {
         checkTouchHits(laneMin, laneMax, true, songMs);
       }
@@ -2102,6 +2171,38 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       pointersRef.current.delete(e.pointerId);
     }
   };
+
+  // Prevent browser native touch gesture interference (zoom/scroll/delay) on mobile multi-touch
+  // and ensure pointerup outside canvas cleanly releases held lanes.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const preventTouch = (ev: TouchEvent) => {
+      if (ev.cancelable) ev.preventDefault();
+    };
+    if (canvas) {
+      canvas.addEventListener('touchstart', preventTouch, { passive: false });
+      canvas.addEventListener('touchmove', preventTouch, { passive: false });
+    }
+    const onWindowPointerEnd = (ev: PointerEvent) => {
+      const ptr = pointersRef.current.get(ev.pointerId);
+      if (!ptr || ptr.isKey) return;
+      const lane = clientToLane(ev.clientX, ev.clientY);
+      const laneMin = Math.min(ptr.prevLane, ptr.lane, lane);
+      const laneMax = Math.max(ptr.prevLane, ptr.lane, lane);
+      checkReleaseHits(laneMin, laneMax, currentSongMs(), ptr);
+      pointersRef.current.delete(ev.pointerId);
+    };
+    window.addEventListener('pointerup', onWindowPointerEnd);
+    window.addEventListener('pointercancel', onWindowPointerEnd);
+    return () => {
+      if (canvas) {
+        canvas.removeEventListener('touchstart', preventTouch);
+        canvas.removeEventListener('touchmove', preventTouch);
+      }
+      window.removeEventListener('pointerup', onWindowPointerEnd);
+      window.removeEventListener('pointercancel', onWindowPointerEnd);
+    };
+  }, [chart, mods.mirror, mods.autoPlay]);
 
   useEffect(() => {
     const keyConfigs: Record<string, { id: number; lane: number }> = {
@@ -2125,6 +2226,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
         handleUnlockAudio();
       }
       const now = performance.now();
+      const ms = currentSongMs();
       pointersRef.current.set(cfg.id, {
         id: cfg.id,
         lane: cfg.lane,
@@ -2146,9 +2248,15 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
         lastFlickHitMs: -99999,
         isKey: true,
       });
-      const ms = currentSongMs();
-      checkTouchHits(cfg.lane - 0.35, cfg.lane + 0.35, false, ms);
-      checkTouchHits(cfg.lane - 0.35, cfg.lane + 0.35, true, ms);
+      frameTouchSnapshotsRef.current.push({
+        laneMin: cfg.lane - 0.4,
+        laneMax: cfg.lane + 0.4,
+        timeMs: ms,
+      });
+      const tapRes = checkTouchHits(cfg.lane - 0.35, cfg.lane + 0.35, false, ms);
+      if (!tapRes.hit) {
+        checkTouchHits(cfg.lane - 0.35, cfg.lane + 0.35, true, ms);
+      }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       const cfg = keyConfigs[e.key.toLowerCase()];

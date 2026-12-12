@@ -345,9 +345,11 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
     const hitWindow100 = 140 - 8 * beatmap.od;
     const hitWindow50 = 200 - 10 * beatmap.od;
 
-    // Pick the closest valid hit object in time within circle radius so dense stacks/streams judge accurately
+    // Always prioritize the EARLIEST unjudged hit object in time within circle radius
+    // so rapid stacked streams never skip an earlier circle to steal a later one.
     let targetObj: OsuHitObject | null = null;
     let bestDt = Infinity;
+    let bestDistSq = Infinity;
 
     for (let i = scanCursorRef.current; i < beatmap.hitObjects.length; i++) {
       const obj = beatmap.hitObjects[i];
@@ -355,13 +357,24 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
       if (state?.judged || state?.hitTime !== undefined) continue;
       if (obj.type === 'spinner') continue;
 
+      if (obj.time - currentSongMs > hitWindow50 + 25) break;
       const dt = Math.abs(currentSongMs - obj.time);
-      if (obj.time - currentSongMs > hitWindow50 + 40) break;
+      const d2 = distSq(osuX, osuY, obj.x, obj.y);
 
-      if (dt <= hitWindow50 + 25 && distSq(osuX, osuY, obj.x, obj.y) <= radius * radius) {
-        if (dt < bestDt) {
-          bestDt = dt;
+      if (dt <= hitWindow50 + 25 && d2 <= radius * radius) {
+        if (!targetObj) {
           targetObj = obj;
+          bestDt = dt;
+          bestDistSq = d2;
+        } else if (obj.time - targetObj.time <= 4) {
+          // Near-simultaneous objects: pick closer circle center
+          if (d2 < bestDistSq) {
+            targetObj = obj;
+            bestDt = dt;
+            bestDistSq = d2;
+          }
+        } else {
+          break;
         }
       }
     }
@@ -1263,11 +1276,6 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // ignore synthetic events
-    }
     if (!audioScheduledRef.current && !pausedRef.current) {
       handleUnlockAudio();
     }
@@ -1285,6 +1293,30 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     pointersRef.current.delete(e.pointerId);
   };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const preventTouch = (ev: TouchEvent) => {
+      if (ev.cancelable) ev.preventDefault();
+    };
+    if (canvas) {
+      canvas.addEventListener('touchstart', preventTouch, { passive: false });
+      canvas.addEventListener('touchmove', preventTouch, { passive: false });
+    }
+    const onWindowPointerEnd = (ev: PointerEvent) => {
+      pointersRef.current.delete(ev.pointerId);
+    };
+    window.addEventListener('pointerup', onWindowPointerEnd);
+    window.addEventListener('pointercancel', onWindowPointerEnd);
+    return () => {
+      if (canvas) {
+        canvas.removeEventListener('touchstart', preventTouch);
+        canvas.removeEventListener('touchmove', preventTouch);
+      }
+      window.removeEventListener('pointerup', onWindowPointerEnd);
+      window.removeEventListener('pointercancel', onWindowPointerEnd);
+    };
+  }, []);
 
   return (
     <div className="fixed-app-screen z-50 bg-[#090B10] flex flex-col select-none touch-canvas">
