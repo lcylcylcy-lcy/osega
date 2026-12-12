@@ -263,6 +263,58 @@ class RhythmAudioEngine {
     osc.stop(now + 0.035);
   }
 
+  public playEmptyTap(engine: 'sekai' | 'osu' = 'sekai') {
+    const ctx = this.ensureContext();
+    if (!this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    // Subtle dry muted keycap/glass touch sound: clearly distinct from bright hit SFX and miss buzz
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(engine === 'sekai' ? 370 : 270, now);
+    osc.frequency.exponentialRampToValueAtTime(engine === 'sekai' ? 175 : 125, now + 0.032);
+    gain.gain.setValueAtTime(0.11, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.036);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.04);
+
+    if (this.noiseBuffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.noiseBuffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 950;
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.055, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.022);
+      noise.connect(filter);
+      filter.connect(nGain);
+      nGain.connect(this.sfxGain);
+      noise.start(now);
+      noise.stop(now + 0.025);
+    }
+  }
+
+  public playCountdownBeep(isGo = false) {
+    const ctx = this.ensureContext();
+    if (!this.sfxGain) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(isGo ? 1318.5 : 880, now);
+    gain.gain.setValueAtTime(isGo ? 0.2 : 0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + (isGo ? 0.16 : 0.11));
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + (isGo ? 0.17 : 0.12));
+  }
+
   public playMiss() {
     const ctx = this.ensureContext();
     if (!this.sfxGain) return;

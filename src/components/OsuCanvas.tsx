@@ -68,8 +68,11 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [paused, setPaused] = useState(false);
+  const [resumeCountdown, setResumeCountdown] = useState<number | null>(null);
   const [needsAudioUnlock, setNeedsAudioUnlock] = useState(false);
   const pausedRef = useRef(false);
+  const resumeCountdownRef = useRef<number | null>(null);
+  const resumeTimerRef = useRef<number | null>(null);
   const modsRef = useRef(mods);
   modsRef.current = mods;
 
@@ -256,7 +259,17 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
     audioScheduledRef.current = true;
   };
 
+  const clearResumeCountdown = () => {
+    if (resumeTimerRef.current !== null) {
+      window.clearInterval(resumeTimerRef.current);
+      resumeTimerRef.current = null;
+    }
+    resumeCountdownRef.current = null;
+    setResumeCountdown(null);
+  };
+
   const resetAndStart = () => {
+    clearResumeCountdown();
     stopAudio();
     const firstObjMs = beatmap.hitObjects.length > 0 ? beatmap.hitObjects[0].time : 0;
     const startRawMs = Math.min(0, firstObjMs) - 1500;
@@ -286,6 +299,12 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
 
   const togglePause = () => {
     if (finishedRef.current) return;
+    if (resumeCountdownRef.current !== null) {
+      clearResumeCountdown();
+      pausedRef.current = true;
+      setPaused(true);
+      return;
+    }
     if (!pausedRef.current) {
       const ctx = rhythmAudio.ensureContext();
       pauseRawMsRef.current = getLiveRawMs(ctx);
@@ -293,9 +312,28 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
       setPaused(true);
       stopAudio();
     } else {
-      pausedRef.current = false;
+      rhythmAudio.ensureContext();
       setPaused(false);
-      schedulePlaybackFrom(pauseRawMsRef.current);
+      pausedRef.current = true;
+      let step = 3;
+      resumeCountdownRef.current = step;
+      setResumeCountdown(step);
+      rhythmAudio.playCountdownBeep(false);
+      resumeTimerRef.current = window.setInterval(() => {
+        step -= 1;
+        if (step >= 1) {
+          resumeCountdownRef.current = step;
+          setResumeCountdown(step);
+          rhythmAudio.playCountdownBeep(false);
+        } else {
+          clearResumeCountdown();
+          if (!finishedRef.current) {
+            pausedRef.current = false;
+            rhythmAudio.playCountdownBeep(true);
+            schedulePlaybackFrom(pauseRawMsRef.current);
+          }
+        }
+      }, 720);
     }
   };
 
@@ -338,8 +376,8 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
     });
   };
 
-  const registerTapAt = (osuX: number, osuY: number, currentSongMs: number) => {
-    if (mods.autoPlay || pausedRef.current) return;
+  const registerTapAt = (osuX: number, osuY: number, currentSongMs: number): boolean => {
+    if (mods.autoPlay || pausedRef.current) return true;
     const radius = getCircleRadiusOsuPx(beatmap.cs) * 1.28;
     const hitWindow300 = 80 - 6 * beatmap.od;
     const hitWindow100 = 140 - 8 * beatmap.od;
@@ -379,7 +417,7 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
       }
     }
 
-    if (!targetObj) return;
+    if (!targetObj) return false;
     const obj = targetObj;
     const dt = bestDt;
     const objColor = activeColors[obj.comboColorIndex % activeColors.length];
@@ -468,6 +506,7 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
         radius * 1.4
       );
     }
+    return true;
   };
 
   useEffect(() => {
@@ -1219,6 +1258,7 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
     rafId = requestAnimationFrame(render);
     return () => {
       cancelAnimationFrame(rafId);
+      clearResumeCountdown();
       stopAudio();
     };
   }, [beatmap, audioBuffer, mods.speedMultiplier, mods.autoPlay, mods.noFail, mods.skinId]);
@@ -1232,7 +1272,10 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
       }
       if (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'x') {
         const first = pointersRef.current.values().next().value || { x: 256, y: 192 };
-        registerTapAt(first.x, first.y, getCurrentSongMs());
+        const hit = registerTapAt(first.x, first.y, getCurrentSongMs());
+        if (!hit && !pausedRef.current && !modsRef.current.autoPlay) {
+          rhythmAudio.playEmptyTap('osu');
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -1281,7 +1324,10 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
     }
     const pt = toOsuCoords(e.clientX, e.clientY);
     pointersRef.current.set(e.pointerId, pt);
-    registerTapAt(pt.x, pt.y, getCurrentSongMs());
+    const hit = registerTapAt(pt.x, pt.y, getCurrentSongMs());
+    if (!hit && !pausedRef.current && !modsRef.current.autoPlay) {
+      rhythmAudio.playEmptyTap('osu');
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1375,7 +1421,7 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
         style={{ transform: 'translateZ(0)', willChange: 'transform' }}
       />
 
-      {needsAudioUnlock && !paused && (
+      {needsAudioUnlock && !paused && resumeCountdown === null && (
         <div
           onPointerDown={handleUnlockAudio}
           className="absolute inset-0 z-30 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4 cursor-pointer"
@@ -1384,6 +1430,19 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
             <div className="text-sm font-bold text-white">點擊螢幕啟動音訊同步</div>
             <div className="text-xs text-slate-400">確保音軌與譜面零誤差同時播放</div>
           </div>
+        </div>
+      )}
+
+      {resumeCountdown !== null && (
+        <div className="absolute inset-0 z-40 bg-black/45 flex flex-col items-center justify-center pointer-events-none select-none">
+          <div className="w-28 h-28 rounded-full border-2 border-pink-400/75 bg-[#131722]/85 flex items-center justify-center shadow-[0_0_40px_rgba(236,72,153,0.35)]">
+            <span className="font-display text-6xl font-black text-pink-300 tabular-nums">
+              {resumeCountdown}
+            </span>
+          </div>
+          <span className="mt-3 text-xs font-semibold tracking-widest text-pink-200/90">
+            準備繼續遊玩
+          </span>
         </div>
       )}
 

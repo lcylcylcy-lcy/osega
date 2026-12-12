@@ -16,6 +16,31 @@ export type SkinThemeStyle =
   | 'custom';
 export type SkinBgMode = 'follow_song' | 'custom';
 
+export type ClearRankTier = 'none' | 'clear' | 'fc' | 'ap';
+
+export interface DifficultyDiamond {
+  label: string;
+  tier: ClearRankTier;
+}
+
+export interface SkinUiTheme {
+  bgBase: string;
+  bgGradient: string;
+  headerBg: string;
+  surfaceBg: string;
+  surfaceElevated: string;
+  borderColor: string;
+  accentPrimary: string;
+  accentSecondary: string;
+  accentOnPrimary: string;
+  textMuted: string;
+  radiusCard: string;
+  radiusButton: string;
+  cdBorderColor: string;
+  cdGlowColor: string;
+  fontDisplayStyle?: 'default' | 'sharp' | 'pixel' | 'soft';
+}
+
 export interface SkinAssets {
   tap?: string;
   critical?: string;
@@ -34,6 +59,7 @@ export interface CustomSkinDoc {
   themeStyle: SkinThemeStyle;
   bgMode: SkinBgMode;
   assets: SkinAssets;
+  uiTheme?: Partial<SkinUiTheme>;
   sekai: {
     tapFill: string;
     tapBorder: string;
@@ -88,6 +114,12 @@ export interface OsuBeatmapSet {
   beatmaps: OsuDifficultySummary[];
 }
 
+export interface OsuSongGroup {
+  groupKey: string;
+  title: string;
+  variants: OsuBeatmapSet[];
+}
+
 export interface OsuUnpackedDiff {
   filename: string;
   version: string;
@@ -103,9 +135,18 @@ export interface OsuUnpackedDiff {
   creator: string;
 }
 
+export interface SonolusVocalOption {
+  id: string;
+  caption: string;
+  vocalType: string;
+  singers: string;
+  bgmUrl: string;
+}
+
 export interface SonolusLevelItem {
   name: string;
   server: SonolusServerKey | string;
+  musicId?: number;
   title: string;
   artists: string;
   author: string;
@@ -116,17 +157,31 @@ export interface SonolusLevelItem {
   dataUrl: string;
   engineName: string;
   bgmOffsetSec?: number;
+  vocals?: SonolusVocalOption[];
+}
+
+export interface SonolusSongVariant {
+  variantKey: string;
+  singerLabel: string;
+  artist: string;
+  coverUrl: string;
+  bgmUrl: string;
+  levels: SonolusLevelItem[];
+  vocals?: SonolusVocalOption[];
 }
 
 export interface SonolusSongGroup {
   groupKey: string;
   server: SonolusServerKey | string;
+  musicId?: number;
   title: string;
   artists: string;
   author: string;
   coverUrl: string;
   bgmUrl: string;
   levels: SonolusLevelItem[];
+  vocals?: SonolusVocalOption[];
+  variants?: SonolusSongVariant[];
 }
 
 export interface Point2D {
@@ -288,6 +343,8 @@ export interface PlayResult {
   autoPlay: boolean;
   playedAt: number;
   coinsEarned?: number;
+  songKey?: string;
+  difficultyKey?: string;
 }
 
 export interface EditorSongSource {

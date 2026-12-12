@@ -57,6 +57,7 @@ interface PointerTouch {
   lastMoveTime: number;
   downTimeMs: number;
   lastFlickHitMs: number;
+  recentSwipeTimeMs: number;
   isKey?: boolean;
 }
 
@@ -74,8 +75,11 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [paused, setPaused] = useState(false);
+  const [resumeCountdown, setResumeCountdown] = useState<number | null>(null);
   const [needsAudioUnlock, setNeedsAudioUnlock] = useState(false);
   const pausedRef = useRef(false);
+  const resumeCountdownRef = useRef<number | null>(null);
+  const resumeTimerRef = useRef<number | null>(null);
   const modsRef = useRef(mods);
   modsRef.current = mods;
 
@@ -297,7 +301,17 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     audioScheduledRef.current = true;
   };
 
+  const clearResumeCountdown = () => {
+    if (resumeTimerRef.current !== null) {
+      window.clearInterval(resumeTimerRef.current);
+      resumeTimerRef.current = null;
+    }
+    resumeCountdownRef.current = null;
+    setResumeCountdown(null);
+  };
+
   const resetAndStart = () => {
+    clearResumeCountdown();
     stopAudio();
     const initialAudioMs = getInitialAudioStartMs();
     const firstNoteMs = chart.notes.length > 0 ? chart.notes[0].timeMs : 0;
@@ -339,6 +353,12 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
 
   const togglePause = () => {
     if (finishedRef.current) return;
+    if (resumeCountdownRef.current !== null) {
+      clearResumeCountdown();
+      pausedRef.current = true;
+      setPaused(true);
+      return;
+    }
     if (!pausedRef.current) {
       const ctx = rhythmAudio.ensureContext();
       pauseRawMsRef.current = getLiveRawMs(ctx);
@@ -346,9 +366,28 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       setPaused(true);
       stopAudio();
     } else {
-      pausedRef.current = false;
+      rhythmAudio.ensureContext();
       setPaused(false);
-      schedulePlaybackFrom(pauseRawMsRef.current);
+      pausedRef.current = true;
+      let step = 3;
+      resumeCountdownRef.current = step;
+      setResumeCountdown(step);
+      rhythmAudio.playCountdownBeep(false);
+      resumeTimerRef.current = window.setInterval(() => {
+        step -= 1;
+        if (step >= 1) {
+          resumeCountdownRef.current = step;
+          setResumeCountdown(step);
+          rhythmAudio.playCountdownBeep(false);
+        } else {
+          clearResumeCountdown();
+          if (!finishedRef.current) {
+            pausedRef.current = false;
+            rhythmAudio.playCountdownBeep(true);
+            schedulePlaybackFrom(pauseRawMsRef.current);
+          }
+        }
+      }, 720);
     }
   };
 
@@ -537,7 +576,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     songMs: number
   ): { hit: boolean; hitFlick: boolean } => {
     if (mods.autoPlay || pausedRef.current) return { hit: false, hitFlick: false };
-    const windowMax = isFlickEvent ? 155 : 155;
+    const windowMax = isFlickEvent ? 215 : 180;
     const tapCenter = (laneMin + laneMax) * 0.5;
     let hit = false;
     let hitFlick = false;
@@ -548,20 +587,19 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       const note = chart.notes[i];
       if (judgedNotesRef.current.has(note.id)) continue;
       const dt = note.timeMs - songMs;
-      if (dt > 68) break;
-      if (dt < -68) continue;
+      if (dt > 95) break;
+      if (dt < -95) continue;
       const isTickOrTrace = note.kind.includes('tick') || note.kind.includes('trace');
       if (!isTickOrTrace) continue;
       const nLane = getNoteLane(note);
-      const halfW = note.size + 1.2;
+      const halfW = note.size + 1.85;
       if (laneMax < nLane - halfW || laneMin > nLane + halfW) continue;
       applyJudgement(note, 'PERFECT', songMs, 0);
       hit = true;
     }
 
     if (isFlickEvent) {
-      // Collect matching flick notes; hit earliest flick (plus any simultaneous chord flicks <= 22ms)
-      // without letting one swipe prematurely consume a later sequential flick in a stream!
+      // Collect matching flick notes with generous timing & lane width, especially for slide_end_flick
       const flickCandidates: Array<{ note: SekaiNote; dt: number; laneDist: number }> = [];
       for (let i = scanCursorRef.current; i < chart.notes.length; i++) {
         const note = chart.notes[i];
@@ -572,7 +610,9 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
         if (!note.kind.includes('flick')) continue;
 
         const nLane = getNoteLane(note);
-        const halfW = note.size + 1.35;
+        const isSlideEndFlick =
+          note.kind === 'slide_end_flick' || note.kind === 'critical_slide_end_flick';
+        const halfW = note.size + (isSlideEndFlick ? 2.45 : 2.2);
         if (laneMax < nLane - halfW || laneMin > nLane + halfW) continue;
 
         flickCandidates.push({ note, dt, laneDist: Math.abs(tapCenter - nLane) });
@@ -581,13 +621,13 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       if (flickCandidates.length > 0) {
         const earliestTime = flickCandidates[0].note.timeMs;
         for (const cand of flickCandidates) {
-          // Only judge multiple flicks in one swipe if they are simultaneous (chord <= 22ms)
-          if (cand.note.timeMs - earliestTime > 22) break;
+          // Only judge multiple flicks in one swipe if they are simultaneous (chord <= 26ms)
+          if (cand.note.timeMs - earliestTime > 26) break;
           const absDt = Math.abs(cand.dt);
           let label: JudgementLabel = 'BAD';
-          if (absDt <= 68) label = 'PERFECT';
-          else if (absDt <= 112) label = 'GREAT';
-          else if (absDt <= 145) label = 'GOOD';
+          if (absDt <= 92) label = 'PERFECT';
+          else if (absDt <= 148) label = 'GREAT';
+          else if (absDt <= 192) label = 'GOOD';
           applyJudgement(cand.note, label, songMs, cand.dt);
           hit = true;
           hitFlick = true;
@@ -614,18 +654,21 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       if (judgedNotesRef.current.has(note.id)) continue;
       const dt = note.timeMs - songMs;
       if (dt > windowMax) break;
-      if (dt < -windowMax) continue;
+      if (dt < -160) continue;
       if (note.kind === 'damage') continue;
       if (note.kind.includes('flick')) continue;
       if (note.kind.includes('tick') || note.kind.includes('trace')) continue;
 
+      const isSlideHead = note.kind === 'slide_start' || note.kind === 'critical_slide_start';
+      if (!isSlideHead && dt > 158) continue;
+
       const nLane = getNoteLane(note);
-      const halfW = note.size + 1.15;
+      const halfW = note.size + (isSlideHead ? 1.35 : 1.15);
       if (laneMax < nLane - halfW || laneMin > nLane + halfW) continue;
 
       const laneDist = Math.abs(tapCenter - nLane);
       const inDirectBody =
-        laneMax >= nLane - (note.size + 0.35) && laneMin <= nLane + (note.size + 0.35);
+        laneMax >= nLane - (note.size + 0.4) && laneMin <= nLane + (note.size + 0.4);
       const isRelease = note.kind === 'slide_end' || note.kind === 'critical_slide_end';
       const cand: TapCandidate = { note, dt, laneDist, inDirectBody, isRelease };
 
@@ -656,14 +699,43 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     if (best) {
       const absDt = Math.abs(best.dt);
       let label: JudgementLabel = 'BAD';
-      if (absDt <= 58) label = 'PERFECT';
-      else if (absDt <= 98) label = 'GREAT';
-      else if (absDt <= 132) label = 'GOOD';
+      if (absDt <= 60) label = 'PERFECT';
+      else if (absDt <= 102) label = 'GREAT';
+      else if (absDt <= 138) label = 'GOOD';
       applyJudgement(best.note, label, songMs, best.dt);
       hit = true;
     }
 
     return { hit, hitFlick };
+  };
+
+  // Safety net when a mobile touch lifts straight off a slide_end_flick without firing pointermove
+  const tryLiftSlideEndFlick = (
+    laneMin: number,
+    laneMax: number,
+    songMs: number,
+    ptr?: PointerTouch
+  ) => {
+    if (mods.autoPlay || pausedRef.current) return;
+    const heldMin = ptr ? Math.min(laneMin, ptr.heldLaneMin) : laneMin;
+    const heldMax = ptr ? Math.max(laneMax, ptr.heldLaneMax) : laneMax;
+    for (let i = scanCursorRef.current; i < chart.notes.length; i++) {
+      const note = chart.notes[i];
+      if (judgedNotesRef.current.has(note.id)) continue;
+      const dt = note.timeMs - songMs;
+      if (dt > 155) break;
+      if (dt < -195) continue;
+      if (note.kind !== 'slide_end_flick' && note.kind !== 'critical_slide_end_flick') continue;
+      const nLane = getNoteLane(note);
+      const halfW = note.size + 2.4;
+      if (heldMax >= nLane - halfW && heldMin <= nLane + halfW) {
+        const absDt = Math.abs(dt);
+        const label: JudgementLabel =
+          absDt <= 92 ? 'PERFECT' : absDt <= 148 ? 'GREAT' : 'GOOD';
+        applyJudgement(note, label, songMs, dt);
+        return;
+      }
+    }
   };
 
   const checkReleaseHits = (
@@ -673,8 +745,8 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     ptr?: PointerTouch
   ) => {
     if (mods.autoPlay || pausedRef.current) return;
-    const windowEarly = 175;
-    const windowLate = 165;
+    const windowEarly = 220;
+    const windowLate = 200;
     const releaseCenter = (laneMin + laneMax) * 0.5;
     const heldMin = ptr ? Math.min(laneMin, ptr.heldLaneMin) : laneMin;
     const heldMax = ptr ? Math.max(laneMax, ptr.heldLaneMax) : laneMax;
@@ -693,14 +765,13 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       if (note.kind !== 'slide_end' && note.kind !== 'critical_slide_end') continue;
 
       const nLane = getNoteLane(note);
-      const strictHalfW = note.size + 1.45;
+      const strictHalfW = note.size + 2.1;
       const directOverlap = laneMax >= nLane - strictHalfW && laneMin <= nLane + strictHalfW;
-      const recentPathOverlap = heldMax >= nLane - (note.size + 1.65) && heldMin <= nLane + (note.size + 1.65);
+      const recentPathOverlap = heldMax >= nLane - (note.size + 2.25) && heldMin <= nLane + (note.size + 2.25);
 
       let fallbackForgiveness = false;
-      if (!directOverlap && !recentPathOverlap && Math.abs(dt) <= 135) {
-        // Forgive slight thumb lift drift if within wide margin and no other active pointer is holding that lane
-        const wideHalfW = note.size + 2.35;
+      if (!directOverlap && !recentPathOverlap && Math.abs(dt) <= 185) {
+        const wideHalfW = note.size + 2.75;
         if (heldMax >= nLane - wideHalfW && heldMin <= nLane + wideHalfW) {
           let heldByOther = false;
           for (const other of pointersRef.current.values()) {
@@ -728,8 +799,8 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     if (bestNote) {
       const absDt = Math.abs(bestDt);
       let label: JudgementLabel = 'GOOD';
-      if (absDt <= 74) label = 'PERFECT';
-      else if (absDt <= 122) label = 'GREAT';
+      if (absDt <= 95) label = 'PERFECT';
+      else if (absDt <= 155) label = 'GREAT';
       applyJudgement(bestNote, label, songMs, bestDt);
     }
   };
@@ -843,13 +914,29 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       while (
         scanCursorRef.current < chart.notes.length &&
         (judgedNotesRef.current.has(chart.notes[scanCursorRef.current].id) ||
-          chart.notes[scanCursorRef.current].timeMs < songMs - 190)
+          chart.notes[scanCursorRef.current].timeMs < songMs - 220)
       ) {
         scanCursorRef.current++;
       }
 
-      // Autoplay & Hold evaluation (only scanning active cursor window!)
+      // Autoplay, Hold & Frame-Swipe Carry-Over evaluation
       if (!pausedRef.current) {
+        if (!mods.autoPlay) {
+          for (const p of pointersRef.current.values()) {
+            if (
+              songMs - p.recentSwipeTimeMs <= 195 &&
+              songMs - p.lastFlickHitMs >= 16
+            ) {
+              const pLaneMin = Math.min(p.prevLane, p.lane, p.heldLaneMin);
+              const pLaneMax = Math.max(p.prevLane, p.lane, p.heldLaneMax);
+              const { hitFlick } = checkTouchHits(pLaneMin, pLaneMax, true, songMs);
+              if (hitFlick) {
+                p.lastFlickHitMs = songMs;
+              }
+            }
+          }
+        }
+
         for (let i = scanCursorRef.current; i < chart.notes.length; i++) {
           const note = chart.notes[i];
           if (note.timeMs > songMs + 160) break;
@@ -867,7 +954,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
           }
 
           const nLane = getNoteLane(note);
-          const halfW = note.size + 1.3;
+          const halfW = note.size + 1.85;
 
           if (note.kind === 'damage') {
             if (Math.abs(songMs - note.timeMs) <= 32) {
@@ -886,11 +973,18 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
           const isTickOrTrace = note.kind.includes('tick') || note.kind.includes('trace');
           const isSlideEnd =
             note.kind === 'slide_end' || note.kind === 'critical_slide_end';
+          const isFlickNote = note.kind.includes('flick');
 
-          if (isTickOrTrace && Math.abs(songMs - note.timeMs) <= 62) {
+          if (isTickOrTrace && songMs >= note.timeMs - 85 && songMs <= note.timeMs + 165) {
             let touched = false;
             for (const p of pointersRef.current.values()) {
-              if (Math.abs(p.lane - nLane) <= halfW) {
+              const pMin = Math.min(p.prevLane, p.lane);
+              const pMax = Math.max(p.prevLane, p.lane);
+              if (
+                (pMax >= nLane - halfW && pMin <= nLane + halfW) ||
+                (p.heldLaneMax >= nLane - (note.size + 1.7) &&
+                  p.heldLaneMin <= nLane + (note.size + 1.7))
+              ) {
                 touched = true;
                 break;
               }
@@ -898,7 +992,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
             if (!touched) {
               for (const snap of frameTouchSnapshotsRef.current) {
                 if (
-                  Math.abs(snap.timeMs - note.timeMs) <= 68 &&
+                  Math.abs(snap.timeMs - note.timeMs) <= 110 &&
                   snap.laneMax >= nLane - halfW &&
                   snap.laneMin <= nLane + halfW
                 ) {
@@ -913,14 +1007,32 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
             }
           }
 
-          // For non-flick slide_end: release in [-175..+15ms] is rewarded via checkReleaseHits;
-          // holding smoothly past +16ms also completes cleanly as PERFECT (matching PJSK feel!)
-          if (isSlideEnd && songMs >= note.timeMs + 16 && songMs <= note.timeMs + 85) {
+          // For non-flick slide_end: release in [-220..+12ms] is rewarded via checkReleaseHits;
+          // holding smoothly past +12ms all the way through +195ms also completes cleanly.
+          if (isSlideEnd && songMs >= note.timeMs + 12 && songMs <= note.timeMs + 195) {
             let touched = false;
+            const endHalfW = note.size + 2.1;
             for (const p of pointersRef.current.values()) {
-              if (Math.abs(p.lane - nLane) <= note.size + 1.4) {
+              const pMin = Math.min(p.prevLane, p.lane);
+              const pMax = Math.max(p.prevLane, p.lane);
+              if (
+                (pMax >= nLane - endHalfW && pMin <= nLane + endHalfW) ||
+                (p.heldLaneMax >= nLane - endHalfW && p.heldLaneMin <= nLane + endHalfW)
+              ) {
                 touched = true;
                 break;
+              }
+            }
+            if (!touched) {
+              for (const snap of frameTouchSnapshotsRef.current) {
+                if (
+                  Math.abs(snap.timeMs - note.timeMs) <= 110 &&
+                  snap.laneMax >= nLane - endHalfW &&
+                  snap.laneMin <= nLane + endHalfW
+                ) {
+                  touched = true;
+                  break;
+                }
               }
             }
             if (touched) {
@@ -929,14 +1041,14 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
             }
           }
 
-          const missAfter = isSlideEnd ? 175 : 155;
+          const missAfter = isSlideEnd ? 205 : isFlickNote ? 210 : 170;
           if (songMs > note.timeMs + missAfter) {
             applyJudgement(note, 'MISS', songMs, 0);
           }
         }
         if (frameTouchSnapshotsRef.current.length > 0) {
           frameTouchSnapshotsRef.current = frameTouchSnapshotsRef.current.filter(
-            (s) => songMs - s.timeMs <= 80
+            (s) => songMs - s.timeMs <= 125
           );
         }
       }
@@ -1384,53 +1496,83 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
           ctx.stroke();
         }
 
-        // Protruding center ornament centered over each main frame (themed!)
-        const slotCx = (pT0.x + pT1.x + pB0.x + pB1.x) / 4;
-        const slotCy = (pT0.y + pB0.y) / 2;
-        const slotH = pB0.y - pT0.y;
-        const slotW = ((pT1.x - pT0.x) + (pB1.x - pB0.x)) / 2;
-        const dHalfH = slotH * 0.72;
-        const dHalfW = slotW * 0.34;
+        // Protruding center ornament centered over each main frame (distinct per skin!)
+        if (skin.themeStyle !== 'minimal') {
+          const slotCx = (pT0.x + pT1.x + pB0.x + pB1.x) / 4;
+          const slotCy = (pT0.y + pB0.y) / 2;
+          const slotH = pB0.y - pT0.y;
+          const slotW = ((pT1.x - pT0.x) + (pB1.x - pB0.x)) / 2;
+          const dHalfH = slotH * 0.72;
+          const dHalfW = slotW * 0.34;
 
-        ctx.strokeStyle =
-          slotMaxAlpha > 0
-            ? 'rgba(255, 255, 255, 0.92)'
-            : skin.themeStyle === 'christmas'
-              ? 'rgba(253, 224, 71, 0.42)'
-              : skin.themeStyle === 'sakura'
-                ? 'rgba(251, 113, 133, 0.42)'
-                : 'rgba(255, 255, 255, 0.24)';
-        ctx.lineWidth = Math.max(1.1, dpr * 0.9);
-        ctx.beginPath();
-        ctx.moveTo(slotCx, slotCy - dHalfH);
-        ctx.lineTo(slotCx + dHalfW, slotCy);
-        ctx.lineTo(slotCx, slotCy + dHalfH);
-        ctx.lineTo(slotCx - dHalfW, slotCy);
-        ctx.closePath();
-        ctx.stroke();
+          if (skin.themeStyle === 'pixel') {
+            const sq = Math.max(4, Math.min(dHalfW, dHalfH) * 0.85);
+            ctx.strokeStyle = slotMaxAlpha > 0 ? '#FFFFFF' : 'rgba(250, 204, 21, 0.5)';
+            ctx.lineWidth = Math.max(1.2, dpr);
+            ctx.strokeRect(slotCx - sq, slotCy - sq * 0.75, sq * 2, sq * 1.5);
+          } else if (skin.themeStyle === 'ocean') {
+            const rad = Math.max(4, Math.min(dHalfW, dHalfH) * 0.72);
+            ctx.strokeStyle = slotMaxAlpha > 0 ? '#FFFFFF' : 'rgba(94, 234, 212, 0.45)';
+            ctx.lineWidth = Math.max(1.2, dpr);
+            ctx.beginPath();
+            ctx.arc(slotCx, slotCy, rad, 0, Math.PI * 2);
+            ctx.stroke();
+          } else if (skin.themeStyle === 'sakura') {
+            // 5-petal subtle blossom ring inside each slot
+            ctx.strokeStyle = slotMaxAlpha > 0 ? '#FFF1F2' : 'rgba(251, 113, 133, 0.45)';
+            ctx.lineWidth = Math.max(1.1, dpr * 0.9);
+            const petR = Math.max(3, Math.min(dHalfW, dHalfH) * 0.42);
+            for (let pIdx = 0; pIdx < 5; pIdx++) {
+              const ang = (pIdx * Math.PI * 2) / 5 - Math.PI / 2;
+              ctx.beginPath();
+              ctx.arc(
+                slotCx + Math.cos(ang) * petR * 0.75,
+                slotCy + Math.sin(ang) * petR * 0.75,
+                petR * 0.55,
+                0,
+                Math.PI * 2
+              );
+              ctx.stroke();
+            }
+          } else {
+            ctx.strokeStyle =
+              slotMaxAlpha > 0
+                ? 'rgba(255, 255, 255, 0.92)'
+                : skin.themeStyle === 'christmas'
+                  ? 'rgba(253, 224, 71, 0.42)'
+                  : 'rgba(255, 255, 255, 0.24)';
+            ctx.lineWidth = Math.max(1.1, dpr * 0.9);
+            ctx.beginPath();
+            ctx.moveTo(slotCx, slotCy - dHalfH);
+            ctx.lineTo(slotCx + dHalfW, slotCy);
+            ctx.lineTo(slotCx, slotCy + dHalfH);
+            ctx.lineTo(slotCx - dHalfW, slotCy);
+            ctx.closePath();
+            ctx.stroke();
 
-        if (skin.themeStyle === 'christmas') {
-          // 4-point golden Christmas star sparkle inside each diamond
-          ctx.fillStyle = slotMaxAlpha > 0 ? '#FEF08A' : 'rgba(253, 224, 71, 0.36)';
-          ctx.beginPath();
-          ctx.moveTo(slotCx, slotCy - dHalfH * 0.65);
-          ctx.lineTo(slotCx + dHalfW * 0.22, slotCy - dHalfH * 0.16);
-          ctx.lineTo(slotCx + dHalfW * 0.65, slotCy);
-          ctx.lineTo(slotCx + dHalfW * 0.22, slotCy + dHalfH * 0.16);
-          ctx.lineTo(slotCx, slotCy + dHalfH * 0.65);
-          ctx.lineTo(slotCx - dHalfW * 0.22, slotCy + dHalfH * 0.16);
-          ctx.lineTo(slotCx - dHalfW * 0.65, slotCy);
-          ctx.lineTo(slotCx - dHalfW * 0.22, slotCy - dHalfH * 0.16);
-          ctx.closePath();
-          ctx.fill();
-        } else if (skin.themeStyle === 'cyber') {
-          ctx.beginPath();
-          ctx.moveTo(slotCx, slotCy - dHalfH * 0.52);
-          ctx.lineTo(slotCx + dHalfW * 0.52, slotCy);
-          ctx.lineTo(slotCx, slotCy + dHalfH * 0.52);
-          ctx.lineTo(slotCx - dHalfW * 0.52, slotCy);
-          ctx.closePath();
-          ctx.stroke();
+            if (skin.themeStyle === 'christmas') {
+              ctx.fillStyle = slotMaxAlpha > 0 ? '#FEF08A' : 'rgba(253, 224, 71, 0.36)';
+              ctx.beginPath();
+              ctx.moveTo(slotCx, slotCy - dHalfH * 0.65);
+              ctx.lineTo(slotCx + dHalfW * 0.22, slotCy - dHalfH * 0.16);
+              ctx.lineTo(slotCx + dHalfW * 0.65, slotCy);
+              ctx.lineTo(slotCx + dHalfW * 0.22, slotCy + dHalfH * 0.16);
+              ctx.lineTo(slotCx, slotCy + dHalfH * 0.65);
+              ctx.lineTo(slotCx - dHalfW * 0.22, slotCy + dHalfH * 0.16);
+              ctx.lineTo(slotCx - dHalfW * 0.65, slotCy);
+              ctx.lineTo(slotCx - dHalfW * 0.22, slotCy - dHalfH * 0.16);
+              ctx.closePath();
+              ctx.fill();
+            } else if (skin.themeStyle === 'cyber') {
+              ctx.beginPath();
+              ctx.moveTo(slotCx, slotCy - dHalfH * 0.52);
+              ctx.lineTo(slotCx + dHalfW * 0.52, slotCy);
+              ctx.lineTo(slotCx, slotCy + dHalfH * 0.52);
+              ctx.lineTo(slotCx - dHalfW * 0.52, slotCy);
+              ctx.closePath();
+              ctx.stroke();
+            }
+          }
         }
       }
 
@@ -1990,6 +2132,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     rafId = requestAnimationFrame(render);
     return () => {
       cancelAnimationFrame(rafId);
+      clearResumeCountdown();
       stopAudio();
     };
   }, [chart, audioBuffer, mods.speedMultiplier, mods.mirror, mods.autoPlay, mods.noFail, mods.skinId]);
@@ -2063,9 +2206,13 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       lastMoveTime: now,
       downTimeMs: now,
       lastFlickHitMs: -99999,
+      recentSwipeTimeMs: -99999,
     });
     frameTouchSnapshotsRef.current.push({ laneMin: lane, laneMax: lane, timeMs: songMs });
-    checkTouchHits(lane, lane, false, songMs);
+    const res = checkTouchHits(lane, lane, false, songMs);
+    if (!res.hit && !pausedRef.current && !modsRef.current.autoPlay) {
+      rhythmAudio.playEmptyTap('sekai');
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -2109,14 +2256,23 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     frameTouchSnapshotsRef.current.push({ laneMin, laneMax, timeMs: songMs });
 
     const isSwipe =
-      dyAnchor < -8 ||
-      dyTrail < -9 ||
-      distAnchor > 12 ||
-      distTrail > 13 ||
-      (speed > 0.2 && stepDist > 2.5);
+      dyAnchor < -4 ||
+      dyTrail < -5 ||
+      distAnchor > 6 ||
+      distTrail > 7 ||
+      (speed > 0.09 && stepDist > 1.2);
+
+    if (isSwipe) {
+      ptr.recentSwipeTimeMs = songMs;
+    }
 
     if (isSwipe && songMs - ptr.lastFlickHitMs >= 16) {
-      const { hitFlick } = checkTouchHits(laneMin, laneMax, true, songMs);
+      const { hitFlick } = checkTouchHits(
+        Math.min(laneMin, ptr.heldLaneMin),
+        Math.max(laneMax, ptr.heldLaneMax),
+        true,
+        songMs
+      );
       if (hitFlick) {
         ptr.lastFlickHitMs = songMs;
         ptr.anchorX = e.clientX;
@@ -2124,14 +2280,14 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
         ptr.trailX = e.clientX;
         ptr.trailY = e.clientY;
         ptr.trailTime = now;
-      } else if (distAnchor > 18) {
-        // Keep anchor trailing closely behind curved/long holds so subsequent flicks always register
-        ptr.anchorX = e.clientX - (dxAnchor / distAnchor) * 6;
-        ptr.anchorY = e.clientY - (dyAnchor / distAnchor) * 6;
+      } else if (distAnchor > 24) {
+        // Keep trailing slack at 16px so fast slide-end flicks keep full displacement signal
+        ptr.anchorX = e.clientX - (dxAnchor / distAnchor) * 16;
+        ptr.anchorY = e.clientY - (dyAnchor / distAnchor) * 16;
       }
     }
 
-    if (now - ptr.trailTime >= 60) {
+    if (now - ptr.trailTime >= 65) {
       ptr.trailX = ptr.lastX;
       ptr.trailY = ptr.lastY;
       ptr.trailTime = now;
@@ -2147,8 +2303,8 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     const ptr = pointersRef.current.get(e.pointerId);
     if (ptr) {
       const lane = clientToLane(e.clientX, e.clientY);
-      const laneMin = Math.min(ptr.prevLane, ptr.lane, lane);
-      const laneMax = Math.max(ptr.prevLane, ptr.lane, lane);
+      const laneMin = Math.min(ptr.prevLane, ptr.lane, lane, ptr.heldLaneMin);
+      const laneMax = Math.max(ptr.prevLane, ptr.lane, lane, ptr.heldLaneMax);
       const songMs = currentSongMs();
       const dyAnchor = e.clientY - ptr.anchorY;
       const dxAnchor = e.clientX - ptr.anchorX;
@@ -2158,22 +2314,24 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
 
       if (
         songMs - ptr.lastFlickHitMs >= 16 &&
-        (dyAnchor < -6 ||
-          dyTrail < -7 ||
-          Math.hypot(dxAnchor, dyAnchor) > 9 ||
-          Math.hypot(dxTrail, dyTrail) > 10 ||
-          stepDist > 4)
+        (songMs - ptr.recentSwipeTimeMs <= 240 ||
+          dyAnchor < -3 ||
+          dyTrail < -3 ||
+          Math.hypot(dxAnchor, dyAnchor) > 4 ||
+          Math.hypot(dxTrail, dyTrail) > 4 ||
+          stepDist > 1.5)
       ) {
         checkTouchHits(laneMin, laneMax, true, songMs);
       }
 
+      tryLiftSlideEndFlick(laneMin, laneMax, songMs, ptr);
       checkReleaseHits(laneMin, laneMax, songMs, ptr);
       pointersRef.current.delete(e.pointerId);
     }
   };
 
   // Prevent browser native touch gesture interference (zoom/scroll/delay) on mobile multi-touch
-  // and ensure pointerup outside canvas cleanly releases held lanes.
+  // and ensure pointerup outside canvas cleanly releases held lanes & triggers off-edge flicks.
   useEffect(() => {
     const canvas = canvasRef.current;
     const preventTouch = (ev: TouchEvent) => {
@@ -2187,9 +2345,29 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       const ptr = pointersRef.current.get(ev.pointerId);
       if (!ptr || ptr.isKey) return;
       const lane = clientToLane(ev.clientX, ev.clientY);
-      const laneMin = Math.min(ptr.prevLane, ptr.lane, lane);
-      const laneMax = Math.max(ptr.prevLane, ptr.lane, lane);
-      checkReleaseHits(laneMin, laneMax, currentSongMs(), ptr);
+      const laneMin = Math.min(ptr.prevLane, ptr.lane, lane, ptr.heldLaneMin);
+      const laneMax = Math.max(ptr.prevLane, ptr.lane, lane, ptr.heldLaneMax);
+      const songMs = currentSongMs();
+      const dyAnchor = ev.clientY - ptr.anchorY;
+      const dxAnchor = ev.clientX - ptr.anchorX;
+      const dyTrail = ev.clientY - ptr.trailY;
+      const dxTrail = ev.clientX - ptr.trailX;
+      const stepDist = Math.hypot(ev.clientX - ptr.lastX, ev.clientY - ptr.lastY);
+
+      if (
+        songMs - ptr.lastFlickHitMs >= 16 &&
+        (songMs - ptr.recentSwipeTimeMs <= 240 ||
+          dyAnchor < -3 ||
+          dyTrail < -3 ||
+          Math.hypot(dxAnchor, dyAnchor) > 4 ||
+          Math.hypot(dxTrail, dyTrail) > 4 ||
+          stepDist > 1.5)
+      ) {
+        checkTouchHits(laneMin, laneMax, true, songMs);
+      }
+
+      tryLiftSlideEndFlick(laneMin, laneMax, songMs, ptr);
+      checkReleaseHits(laneMin, laneMax, songMs, ptr);
       pointersRef.current.delete(ev.pointerId);
     };
     window.addEventListener('pointerup', onWindowPointerEnd);
@@ -2246,6 +2424,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
         lastMoveTime: now,
         downTimeMs: now,
         lastFlickHitMs: -99999,
+        recentSwipeTimeMs: -99999,
         isKey: true,
       });
       frameTouchSnapshotsRef.current.push({
@@ -2254,8 +2433,13 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
         timeMs: ms,
       });
       const tapRes = checkTouchHits(cfg.lane - 0.35, cfg.lane + 0.35, false, ms);
+      let anyHit = tapRes.hit;
       if (!tapRes.hit) {
-        checkTouchHits(cfg.lane - 0.35, cfg.lane + 0.35, true, ms);
+        const flickRes = checkTouchHits(cfg.lane - 0.35, cfg.lane + 0.35, true, ms);
+        anyHit = flickRes.hit;
+      }
+      if (!anyHit && !pausedRef.current && !modsRef.current.autoPlay) {
+        rhythmAudio.playEmptyTap('sekai');
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -2390,7 +2574,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
         style={{ transform: 'translateZ(0)', willChange: 'transform' }}
       />
 
-      {needsAudioUnlock && !paused && (
+      {needsAudioUnlock && !paused && resumeCountdown === null && (
         <div
           onPointerDown={handleUnlockAudio}
           className="absolute inset-0 z-30 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4 cursor-pointer"
@@ -2399,6 +2583,19 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
             <div className="text-sm font-bold text-white">點擊螢幕啟動音訊同步</div>
             <div className="text-xs text-slate-400">確保音軌與譜面零誤差同時播放</div>
           </div>
+        </div>
+      )}
+
+      {resumeCountdown !== null && (
+        <div className="absolute inset-0 z-40 bg-black/45 flex flex-col items-center justify-center pointer-events-none select-none">
+          <div className="w-28 h-28 rounded-full border-2 border-teal-300/70 bg-[#0D1220]/85 flex items-center justify-center shadow-[0_0_40px_rgba(45,212,191,0.35)]">
+            <span className="font-display text-6xl font-black text-teal-200 tabular-nums">
+              {resumeCountdown}
+            </span>
+          </div>
+          <span className="mt-3 text-xs font-semibold tracking-widest text-teal-200/90">
+            準備繼續遊玩
+          </span>
         </div>
       )}
 

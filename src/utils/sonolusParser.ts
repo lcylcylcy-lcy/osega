@@ -45,10 +45,48 @@ function mapArchetypeToKind(arch: string): {
   }
 
   const critical = a.includes('critical');
+  const isFakeOrIgnored = a.includes('fake') || a.includes('ignore');
 
-  if (a.includes('hidden') || a.includes('anchor')) {
+  if (a.includes('hidden') || a.includes('anchor') || isFakeOrIgnored) {
+    if (a.includes('tick')) {
+      return {
+        kind: critical ? 'critical_slide_tick' : 'slide_tick',
+        critical,
+        isHidden: true,
+      };
+    }
+    if (a.includes('tail') || a.includes('slideend')) {
+      return {
+        kind: critical ? 'critical_slide_end' : 'slide_end',
+        critical,
+        isTail: true,
+        isHidden: true,
+      };
+    }
+    if (a.includes('head') || a.includes('slidestart')) {
+      return {
+        kind: critical ? 'critical_slide_start' : 'slide_start',
+        critical,
+        isHead: true,
+        isHidden: true,
+      };
+    }
+    if (a.includes('flick')) {
+      return {
+        kind: critical ? 'critical_flick' : 'flick',
+        critical,
+        isHidden: true,
+      };
+    }
+    if (a.includes('trace')) {
+      return {
+        kind: critical ? 'critical_trace' : 'trace',
+        critical,
+        isHidden: true,
+      };
+    }
     return {
-      kind: critical ? 'critical_slide_tick' : 'slide_tick',
+      kind: critical ? 'critical_tap' : 'tap',
       critical,
       isHidden: true,
     };
@@ -273,15 +311,24 @@ export function parseSonolusLevelData(rawData: SonolusLevelData): ParsedSekaiCha
       const segHeadEntry = segHeadRef ? noteByRef.get(segHeadRef) : headEntry;
       if (!headEntry || !tailEntry) continue;
 
+      const headArch = (entities.find((x) => x.name === headRef)?.archetype || '').toLowerCase();
+      const tailArch = (entities.find((x) => x.name === tailRef)?.archetype || '').toLowerCase();
+      const isFakeConn =
+        headArch.includes('fake') ||
+        tailArch.includes('fake') ||
+        headArch.includes('ignore') ||
+        tailArch.includes('ignore');
+
       const segmentKind = getVal(e, 'segmentKind', 0) || segHeadEntry?.segmentKind || 0;
       const isCrit =
         segmentKind === 2 ||
         (segHeadEntry ? segHeadEntry.note.critical : headEntry.note.critical);
       const isGuide =
-        e.archetype === 'Connector' &&
-        !activeHeadRef &&
-        !getRef(e, 'activeTail') &&
-        segmentKind >= 3;
+        isFakeConn ||
+        (e.archetype === 'Connector' &&
+          !activeHeadRef &&
+          !getRef(e, 'activeTail') &&
+          segmentKind >= 3);
 
       connectors.push({
         headId: headEntry.note.id,
@@ -476,8 +523,8 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
     return active.timeMs + ((frac - active.frac) * info.beats * 60000) / active.bpm;
   };
 
-  const keyFor = (timeMs: number, centerLane: number, size: number) =>
-    `${Math.round(timeMs)}_${Math.round(centerLane * 2)}_${Math.round(size * 2)}`;
+  const keyFor = (measure: number, frac: number, centerLane: number, size: number) =>
+    `${measure}_${Math.round(frac * 19200)}_${Math.round(centerLane * 2)}_${Math.round(size * 2)}`;
 
   // Collect modifiers: directional flicks & critical taps
   const flickMap = new Map<string, number>();
@@ -494,10 +541,10 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
       if (token === '00') continue;
       const nType = parseInt(token[0], 36);
       const width = Math.max(1, parseInt(token[1], 36) || 2);
-      const timeMs = measureFracToMs(ev.measure, i / pairs);
+      const frac = i / pairs;
       const centerLane = ev.lane - 2 - 6 + width / 2;
       const size = width / 2;
-      const k = keyFor(timeMs, centerLane, size);
+      const k = keyFor(ev.measure, frac, centerLane, size);
 
       if (ev.type === '5') {
         if (nType === 1) flickMap.set(k, 0);
@@ -543,10 +590,11 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
       if (token === '00') continue;
       const nType = parseInt(token[0], 36);
       const width = Math.max(1, parseInt(token[1], 36) || 2);
-      const timeMs = measureFracToMs(ev.measure, i / pairs);
+      const frac = i / pairs;
+      const timeMs = measureFracToMs(ev.measure, frac);
       const centerLane = ev.lane - 2 - 6 + width / 2;
       const size = width / 2;
-      const k = keyFor(timeMs, centerLane, size);
+      const k = keyFor(ev.measure, frac, centerLane, size);
 
       list.push({
         nType,
@@ -560,11 +608,17 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
     slideChannels.set(chanKey, list);
   }
 
-  // Build slides and connectors per channel
-  const pointOrder = (nType: number) => (nType === 1 ? 0 : nType === 2 ? 2 : 1);
+  // Build slides and connectors per channel.
+  // When a chain ends (2) and another starts (1) at the same timestamp on the same channel,
+  // process intermediate points (3/5) -> end (2) -> start (1) so chains never clobber each other.
+  const pointOrder = (nType: number) => (nType === 2 ? 1 : nType === 1 ? 2 : 0);
 
   for (const pts of slideChannels.values()) {
-    pts.sort((a, b) => a.timeMs - b.timeMs || pointOrder(a.nType) - pointOrder(b.nType));
+    pts.sort((a, b) =>
+      Math.abs(a.timeMs - b.timeMs) > 0.25
+        ? a.timeMs - b.timeMs
+        : pointOrder(a.nType) - pointOrder(b.nType)
+    );
 
     let activeChain: { pt: SlidePoint; id: string; critical: boolean }[] = [];
 
@@ -575,12 +629,16 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
       const hasFlick = flickDir !== undefined;
       const isTrace = overlay?.kind === 5 || overlay?.kind === 6;
 
+      // Consume type=1 mirror anchors placed by SUS exporters on playable slide vertices (including nType=5 curve points!)
+      if (!pt.isGuide && (pt.nType !== 5 || (!hasFlick && !isTrace))) {
+        consumedKeys.add(pt.key);
+      }
+
       if (pt.nType === 1) {
         // Start a new slide chain
         const id = `sus_s_${idCounter++}`;
         const crit = isCrit;
         if (!pt.isGuide && !isTrace) {
-          consumedKeys.add(pt.key);
           notes.push({
             id,
             timeMs: pt.timeMs,
@@ -593,7 +651,6 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
             isHead: true,
           });
         } else if (!pt.isGuide && isTrace) {
-          consumedKeys.add(pt.key);
           notes.push({
             id,
             timeMs: pt.timeMs,
@@ -613,7 +670,6 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
         const chainCrit = prev.critical || isCrit;
 
         if (pt.nType === 3 && !pt.isGuide) {
-          consumedKeys.add(pt.key);
           notes.push({
             id,
             timeMs: pt.timeMs,
@@ -625,7 +681,6 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
             flickDirection: 0,
           });
         } else if (pt.nType === 2 && !pt.isGuide) {
-          consumedKeys.add(pt.key);
           const endKind: SekaiNoteKind = hasFlick
             ? chainCrit
               ? 'critical_slide_end_flick'
@@ -685,12 +740,14 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
       const token = ev.data.slice(i * 2, i * 2 + 2);
       if (token === '00') continue;
       const nType = parseInt(token[0], 36);
-      if (nType === 7 || nType === 8) continue;
+      // nType 3 = hidden slide relay marker, 4 = skill/fever marker, 7/8 = ease/frictionless modifier
+      if (nType === 3 || nType === 4 || nType === 7 || nType === 8) continue;
       const width = Math.max(1, parseInt(token[1], 36) || 2);
-      const timeMs = measureFracToMs(ev.measure, i / pairs);
+      const frac = i / pairs;
+      const timeMs = measureFracToMs(ev.measure, frac);
       const centerLane = ev.lane - 2 - 6 + width / 2;
       const size = width / 2;
-      const k = keyFor(timeMs, centerLane, size);
+      const k = keyFor(ev.measure, frac, centerLane, size);
 
       if (consumedKeys.has(k)) continue;
       consumedKeys.add(k);

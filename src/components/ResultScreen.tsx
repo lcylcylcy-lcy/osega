@@ -1,20 +1,27 @@
 import React from 'react';
 import { RotateCcw, ArrowLeft } from 'lucide-react';
-import type { PlayResult } from '../types/rhythm';
+import type { PlayResult, SkinUiTheme } from '../types/rhythm';
+import { computeClearTier, tierLabel } from '../utils/clearRecords';
 import { CoverImage } from './CoverImage';
+import { DifficultyDiamonds } from './DifficultyDiamonds';
 
 interface ResultScreenProps {
   result: PlayResult;
+  skinUi?: SkinUiTheme;
   onRetry: () => void;
   onBack: () => void;
 }
 
 export const ResultScreen: React.FC<ResultScreenProps> = ({
   result,
+  skinUi,
   onRetry,
   onBack,
 }) => {
   const isSekai = result.engine === 'sekai';
+  const clearTier = computeClearTier(result);
+  const clearText = tierLabel(clearTier);
+
   const gradeColor =
     result.grade === 'SS' || result.grade === 'S'
       ? 'text-amber-300'
@@ -26,9 +33,27 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
           ? 'text-sky-300'
           : 'text-slate-300';
 
+  const bgGradient = skinUi?.bgGradient || '#080A10';
+  const cardBg = skinUi?.surfaceElevated || '#111521';
+  const borderColor = skinUi?.borderColor || 'rgba(255,255,255,0.1)';
+  const accentPrimary = skinUi?.accentPrimary || (isSekai ? '#14B8A6' : '#EC4899');
+  const accentOnPrimary = skinUi?.accentOnPrimary || (isSekai ? '#042F2E' : '#FFFFFF');
+  const cardRadius = skinUi?.radiusCard || '24px';
+  const btnRadius = skinUi?.radiusButton || '12px';
+
   return (
-    <div className="fixed-app-screen z-50 bg-[#080A10] flex flex-col items-center p-3 sm:p-6 overflow-y-auto px-safe">
-      <div className="my-auto w-full max-w-lg bg-[#111521] border border-white/10 rounded-3xl overflow-hidden shadow-2xl shrink-0">
+    <div
+      className="fixed-app-screen z-50 flex flex-col items-center p-3 sm:p-6 overflow-y-auto px-safe"
+      style={{ background: bgGradient }}
+    >
+      <div
+        className="my-auto w-full max-w-lg border overflow-hidden shadow-2xl shrink-0 backdrop-blur-xl"
+        style={{
+          backgroundColor: cardBg,
+          borderColor,
+          borderRadius: cardRadius,
+        }}
+      >
         {/* Top song banner */}
         <div className="relative h-28 sm:h-40 overflow-hidden">
           <CoverImage
@@ -37,19 +62,42 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
             proxy={isSekai}
             className="w-full h-full object-cover opacity-55"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#111521] via-[#111521]/60 to-transparent" />
+          <div
+            className="absolute inset-0"
+            style={{
+              background: `linear-gradient(to top, ${cardBg} 6%, rgba(8,10,16,0.55) 55%, transparent 100%)`,
+            }}
+          />
           <div className="absolute bottom-3 left-4 right-4 sm:bottom-4 sm:left-5 sm:right-5 flex items-end justify-between gap-4">
             <div className="min-w-0">
               <p className="text-xs text-slate-300 truncate">
                 {isSekai ? '世界企劃 SEKAI' : 'osu! 標準模式'} · {result.difficulty}
               </p>
-              <h2 className="font-display text-lg sm:text-2xl font-bold text-white truncate">
-                {result.title}
-              </h2>
+              <div className="flex items-center gap-2 mt-0.5">
+                <h2 className="font-display text-lg sm:text-2xl font-bold text-white truncate">
+                  {result.title}
+                </h2>
+                {clearTier !== 'none' && <DifficultyDiamonds tiers={[clearTier]} size="md" />}
+              </div>
               <p className="text-xs text-slate-400 truncate">{result.artist}</p>
             </div>
-            <div className={`font-display text-4xl sm:text-6xl font-extrabold leading-none shrink-0 ${gradeColor}`}>
-              {result.grade}
+            <div className="flex flex-col items-end shrink-0">
+              {clearText && (
+                <span
+                  className={`font-display text-[10px] sm:text-xs font-extrabold tracking-widest px-2 py-0.5 rounded-full mb-1 ${
+                    clearTier === 'ap'
+                      ? 'bg-cyan-400/20 text-cyan-200 border border-cyan-300/60'
+                      : clearTier === 'fc'
+                        ? 'bg-pink-500/20 text-pink-200 border border-pink-400/60'
+                        : 'bg-amber-500/20 text-amber-200 border border-amber-400/60'
+                  }`}
+                >
+                  {clearText}
+                </span>
+              )}
+              <div className={`font-display text-4xl sm:text-6xl font-extrabold leading-none ${gradeColor}`}>
+                {result.grade}
+              </div>
             </div>
           </div>
         </div>
@@ -107,7 +155,8 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
             <button
               type="button"
               onClick={onBack}
-              className="h-12 rounded-xl bg-white/10 hover:bg-white/15 text-slate-100 font-medium flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              style={{ borderRadius: btnRadius }}
+              className="h-12 bg-white/10 hover:bg-white/15 text-slate-100 font-medium flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
               <ArrowLeft className="w-4 h-4" />
               返回曲庫
@@ -115,11 +164,12 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
             <button
               type="button"
               onClick={onRetry}
-              className={`h-12 rounded-xl font-semibold flex items-center justify-center gap-2 transition-colors whitespace-nowrap ${
-                isSekai
-                  ? 'bg-teal-500 hover:bg-teal-400 text-slate-950'
-                  : 'bg-pink-500 hover:bg-pink-400 text-white'
-              }`}
+              style={{
+                borderRadius: btnRadius,
+                backgroundColor: accentPrimary,
+                color: accentOnPrimary,
+              }}
+              className="h-12 font-semibold flex items-center justify-center gap-2 transition-opacity hover:opacity-90 whitespace-nowrap"
             >
               <RotateCcw className="w-4 h-4" />
               再玩一次

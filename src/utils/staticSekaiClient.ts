@@ -1,4 +1,6 @@
-import type { SonolusLevelItem } from '../types/rhythm';
+import type { SonolusLevelItem, SonolusVocalOption } from '../types/rhythm';
+
+export type SekaiSortMode = 'newest' | 'level_desc' | 'level_asc';
 
 interface MasterMusic {
   id: number;
@@ -18,18 +20,82 @@ interface MasterDifficulty {
   playLevel: number;
 }
 
+interface MasterVocalChar {
+  characterType?: string;
+  characterId: number;
+}
+
 interface MasterVocal {
+  id?: number;
   musicId: number;
   musicVocalType?: string;
   caption?: string;
   assetbundleName: string;
+  characters?: MasterVocalChar[];
+}
+
+interface IndexedMusic {
+  music: MasterMusic;
+  diffs: MasterDifficulty[];
+  maxLevel: number;
+  minLevel: number;
+  vocals: SonolusVocalOption[];
+  titleNorm: string;
+  titleRomaji: string;
+  pronNorm: string;
+  pronRomaji: string;
+  creditsNorm: string;
+  singersNorm: string;
 }
 
 interface CachedMasterDb {
-  musics: MasterMusic[];
-  diffsByMusic: Map<number, MasterDifficulty[]>;
-  vocalByMusic: Map<number, MasterVocal>;
+  entries: IndexedMusic[];
 }
+
+const CHARACTER_MAP: Record<number, { name: string; aliases: string }> = {
+  1: { name: '星乃一歌', aliases: 'ichika hoshino 一歌' },
+  2: { name: '天馬咲希', aliases: 'saki tenma 咲希' },
+  3: { name: '望月穗波', aliases: 'honami mochizuki 穗波 穂波' },
+  4: { name: '日野森志步', aliases: 'shiho hinomori 志步 志歩' },
+  5: { name: '花里實乃理', aliases: 'minori hanasato 實乃理 実乃理' },
+  6: { name: '桐谷遙', aliases: 'haruka kiritani 遙 遥' },
+  7: { name: '桃井愛莉', aliases: 'airi momoi 愛莉' },
+  8: { name: '日野森雫', aliases: 'shizuku hinomori 雫' },
+  9: { name: '小豆澤心羽', aliases: 'kohane azusawa 心羽 こはね' },
+  10: { name: '白石杏', aliases: 'an shiraishi 杏' },
+  11: { name: '東雲彰人', aliases: 'akito shinonome 彰人' },
+  12: { name: '青柳冬彌', aliases: 'toya aoyagi 冬彌 冬弥' },
+  13: { name: '天馬司', aliases: 'tsukasa tenma 司' },
+  14: { name: '鳳笑夢', aliases: 'emu otori 笑夢 えむ' },
+  15: { name: '草薙寧寧', aliases: 'nene kusanagi 寧寧 寧々' },
+  16: { name: '神代類', aliases: 'rui kamishiro 類' },
+  17: { name: '宵崎奏', aliases: 'kanade yoisaki 奏' },
+  18: { name: '朝比奈真冬', aliases: 'mafuyu asahina 真冬 まふゆ' },
+  19: { name: '東雲繪名', aliases: 'ena shinonome 繪名 絵名' },
+  20: { name: '曉山瑞希', aliases: 'mizuki akiyama 瑞希' },
+  21: { name: '初音未來', aliases: 'hatsune miku 初音ミク ミク' },
+  22: { name: '鏡音鈴', aliases: 'kagamine rin 鏡音リン リン' },
+  23: { name: '鏡音連', aliases: 'kagamine len 鏡音レン レン' },
+  24: { name: '巡音流歌', aliases: 'megurine luka 巡音ルカ ルカ' },
+  25: { name: 'MEIKO', aliases: 'meiko メイコ' },
+  26: { name: 'KAITO', aliases: 'kaito カイト' },
+};
+
+const VOCAL_TYPE_PRIORITY: Record<string, number> = {
+  sekai: 0,
+  virtual_singer: 1,
+  another_vocal: 2,
+  april_fool_2022: 3,
+  instrumental: 4,
+};
+
+const VOCAL_TYPE_FALLBACK_CAPTION: Record<string, string> = {
+  sekai: 'SEKAI 版',
+  virtual_singer: 'Virtual Singer 版',
+  another_vocal: '角色獨唱/合唱',
+  april_fool_2022: '愚人節特別版',
+  instrumental: '純音樂伴奏',
+};
 
 let cachedMasterDb: CachedMasterDb | null = null;
 let pendingLoad: Promise<CachedMasterDb> | null = null;
@@ -45,47 +111,6 @@ async function safeJsonFetch<T>(url: string, label: string): Promise<T> {
     return JSON.parse(text) as T;
   } catch {
     throw new Error(`${label}（資料格式無效）`);
-  }
-}
-
-async function loadSekaiMasterDb(): Promise<CachedMasterDb> {
-  if (cachedMasterDb) return cachedMasterDb;
-  if (pendingLoad) return pendingLoad;
-
-  pendingLoad = (async () => {
-    const base = 'https://sekai-world.github.io/sekai-master-db-diff';
-    const [musics, diffs, vocals] = await Promise.all([
-      safeJsonFetch<MasterMusic[]>(`${base}/musics.json`, '無法載入世界企劃曲目清單'),
-      safeJsonFetch<MasterDifficulty[]>(`${base}/musicDifficulties.json`, '無法載入世界企劃難度清單'),
-      safeJsonFetch<MasterVocal[]>(`${base}/musicVocals.json`, '無法載入世界企劃音源清單'),
-    ]);
-
-    const diffsByMusic = new Map<number, MasterDifficulty[]>();
-    for (const d of diffs) {
-      const arr = diffsByMusic.get(d.musicId) || [];
-      arr.push(d);
-      diffsByMusic.set(d.musicId, arr);
-    }
-
-    const vocalByMusic = new Map<number, MasterVocal>();
-    for (const v of vocals) {
-      const prev = vocalByMusic.get(v.musicId);
-      if (!prev) {
-        vocalByMusic.set(v.musicId, v);
-      } else if (prev.musicVocalType !== 'sekai' && v.musicVocalType === 'sekai') {
-        vocalByMusic.set(v.musicId, v);
-      }
-    }
-
-    const orderedMusics = [...musics].sort((a, b) => b.id - a.id);
-    cachedMasterDb = { musics: orderedMusics, diffsByMusic, vocalByMusic };
-    return cachedMasterDb;
-  })();
-
-  try {
-    return await pendingLoad;
-  } finally {
-    pendingLoad = null;
   }
 }
 
@@ -144,74 +169,287 @@ const SIMPLIFIED_TO_JP_KANJI: Record<string, string> = {
   权: '権', 济: '済', 营: '営', 献: '献', 产: '産', 两: '両',
 };
 
-function normalizeSekaiQueryText(input: string): string {
+const KANA_DIGRAPHS: Record<string, string> = {
+  きゃ: 'kya', きゅ: 'kyu', きょ: 'kyo', しゃ: 'sha', しゅ: 'shu', しょ: 'sho',
+  ちゃ: 'cha', ちゅ: 'chu', ちょ: 'cho', にゃ: 'nya', にゅ: 'nyu', にょ: 'nyo',
+  ひゃ: 'hya', ひゅ: 'hyu', ひょ: 'hyo', みゃ: 'mya', みゅ: 'myu', みょ: 'myo',
+  りゃ: 'rya', りゅ: 'ryu', りょ: 'ryo', ぎゃ: 'gya', ぎゅ: 'gyu', ぎょ: 'gyo',
+  じゃ: 'ja', じゅ: 'ju', じょ: 'jo', びゃ: 'bya', びゅ: 'byu', びょ: 'byo',
+  ぴゃ: 'pya', ぴゅ: 'pyu', ぴょ: 'pyo', ふぁ: 'fa', ふぃ: 'fi', ふぇ: 'fe', ふぉ: 'fo',
+  てぃ: 'ti', でぃ: 'di', うぃ: 'wi', うぇ: 'we', うぉ: 'wo',
+};
+
+const KANA_MONO: Record<string, string> = {
+  あ: 'a', い: 'i', う: 'u', え: 'e', お: 'o',
+  か: 'ka', き: 'ki', く: 'ku', け: 'ke', こ: 'ko',
+  さ: 'sa', し: 'shi', す: 'su', せ: 'se', そ: 'so',
+  た: 'ta', ち: 'chi', つ: 'tsu', て: 'te', と: 'to',
+  な: 'na', に: 'ni', ぬ: 'nu', ね: 'ne', の: 'no',
+  は: 'ha', ひ: 'hi', ふ: 'fu', へ: 'he', ほ: 'ho',
+  ま: 'ma', み: 'mi', む: 'mu', め: 'me', も: 'mo',
+  や: 'ya', ゆ: 'yu', よ: 'yo',
+  ら: 'ra', り: 'ri', る: 'ru', れ: 're', ろ: 'ro',
+  わ: 'wa', を: 'o', ん: 'n',
+  が: 'ga', ぎ: 'gi', ぐ: 'gu', げ: 'ge', ご: 'go',
+  ざ: 'za', じ: 'ji', ず: 'zu', ぜ: 'ze', ぞ: 'zo',
+  だ: 'da', ぢ: 'ji', づ: 'zu', で: 'de', ど: 'do',
+  ば: 'ba', び: 'bi', ぶ: 'bu', べ: 'be', ぼ: 'bo',
+  ぱ: 'pa', ぴ: 'pi', ぷ: 'pu', ぺ: 'pe', ぽ: 'po',
+  ぁ: 'a', ぃ: 'i', ぅ: 'u', ぇ: 'e', ぉ: 'o', ゃ: 'ya', ゅ: 'yu', ょ: 'yo',
+};
+
+export function normalizeSekaiQueryText(input: string): string {
   return Array.from(input.normalize('NFKC').toLowerCase())
     .map((ch) => TRAD_TO_JP_KANJI[ch] || SIMPLIFIED_TO_JP_KANJI[ch] || ch)
     .join('')
     .replace(/[\u30a1-\u30f6]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60));
 }
 
+export function kanaToRomaji(input: string): string {
+  const hira = normalizeSekaiQueryText(input);
+  let out = '';
+  for (let i = 0; i < hira.length; i++) {
+    const ch = hira[i];
+    if (ch === 'っ') {
+      const nextTwo = hira.slice(i + 1, i + 3);
+      const nextRom = KANA_DIGRAPHS[nextTwo] || KANA_MONO[hira[i + 1] || ''] || '';
+      if (nextRom && /^[a-z]/.test(nextRom)) {
+        out += nextRom[0];
+        continue;
+      }
+    }
+    if (ch === 'ー') {
+      if (out.length > 0 && /[aeiou]/.test(out[out.length - 1])) {
+        out += out[out.length - 1];
+      }
+      continue;
+    }
+    const pair = hira.slice(i, i + 2);
+    if (KANA_DIGRAPHS[pair]) {
+      out += KANA_DIGRAPHS[pair];
+      i++;
+      continue;
+    }
+    out += KANA_MONO[ch] || ch;
+  }
+  return out;
+}
+
+function resolveVocalSingers(vocal: MasterVocal): { names: string; aliases: string } {
+  const chars = Array.isArray(vocal.characters) ? vocal.characters : [];
+  const names: string[] = [];
+  const aliases: string[] = [];
+  for (const c of chars) {
+    const info = CHARACTER_MAP[Number(c.characterId)];
+    if (info) {
+      names.push(info.name);
+      aliases.push(info.aliases);
+    }
+  }
+  const namesStr = names.join(' · ');
+  return {
+    names: namesStr || vocal.caption || VOCAL_TYPE_FALLBACK_CAPTION[vocal.musicVocalType || ''] || '原聲版本',
+    aliases: aliases.join(' '),
+  };
+}
+
+async function loadSekaiMasterDb(): Promise<CachedMasterDb> {
+  if (cachedMasterDb) return cachedMasterDb;
+  if (pendingLoad) return pendingLoad;
+
+  pendingLoad = (async () => {
+    const base = 'https://sekai-world.github.io/sekai-master-db-diff';
+    const [musics, diffs, vocals] = await Promise.all([
+      safeJsonFetch<MasterMusic[]>(`${base}/musics.json`, '無法載入世界企劃曲目清單'),
+      safeJsonFetch<MasterDifficulty[]>(`${base}/musicDifficulties.json`, '無法載入世界企劃難度清單'),
+      safeJsonFetch<MasterVocal[]>(`${base}/musicVocals.json`, '無法載入世界企劃音源清單'),
+    ]);
+
+    const diffsByMusic = new Map<number, MasterDifficulty[]>();
+    for (const d of diffs) {
+      const arr = diffsByMusic.get(d.musicId) || [];
+      arr.push(d);
+      diffsByMusic.set(d.musicId, arr);
+    }
+
+    const vocalsByMusic = new Map<number, MasterVocal[]>();
+    for (const v of vocals) {
+      const arr = vocalsByMusic.get(v.musicId) || [];
+      arr.push(v);
+      vocalsByMusic.set(v.musicId, arr);
+    }
+
+    const entries: IndexedMusic[] = [];
+    const orderedMusics = [...musics].sort((a, b) => b.id - a.id);
+
+    for (const m of orderedMusics) {
+      const rawDiffs = diffsByMusic.get(m.id) || [];
+      const rawVocals = vocalsByMusic.get(m.id) || [];
+      if (rawDiffs.length === 0 || rawVocals.length === 0) continue;
+
+      const sortedDiffs = [...rawDiffs].sort(
+        (a, b) =>
+          DIFF_ORDER.indexOf(a.musicDifficulty.toLowerCase()) -
+          DIFF_ORDER.indexOf(b.musicDifficulty.toLowerCase())
+      );
+
+      const sortedRawVocals = [...rawVocals].sort((a, b) => {
+        const pa = VOCAL_TYPE_PRIORITY[a.musicVocalType || ''] ?? 9;
+        const pb = VOCAL_TYPE_PRIORITY[b.musicVocalType || ''] ?? 9;
+        return pa - pb;
+      });
+
+      const vocalOptions: SonolusVocalOption[] = [];
+      const seenBundles = new Set<string>();
+      const singerAliasChunks: string[] = [];
+
+      for (const v of sortedRawVocals) {
+        if (!v.assetbundleName || seenBundles.has(v.assetbundleName)) continue;
+        seenBundles.add(v.assetbundleName);
+        const resolved = resolveVocalSingers(v);
+        singerAliasChunks.push(v.caption || '', resolved.names, resolved.aliases);
+        const typeLabel = VOCAL_TYPE_FALLBACK_CAPTION[v.musicVocalType || ''] || '';
+        const displayCaption =
+          v.caption && v.caption !== resolved.names
+            ? v.caption
+            : typeLabel || resolved.names;
+        vocalOptions.push({
+          id: `${v.id ?? v.assetbundleName}`,
+          caption: displayCaption,
+          vocalType: v.musicVocalType || 'sekai',
+          singers: resolved.names,
+          bgmUrl: `https://storage.sekai.best/sekai-jp-assets/music/long/${v.assetbundleName}/${v.assetbundleName}.mp3`,
+        });
+      }
+
+      if (vocalOptions.length === 0) continue;
+
+      const levels = sortedDiffs.map((d) => d.playLevel || 0);
+      const titleNorm = normalizeSekaiQueryText(m.title);
+      const pronNorm = normalizeSekaiQueryText(m.pronunciation || '');
+
+      entries.push({
+        music: m,
+        diffs: sortedDiffs,
+        maxLevel: Math.max(...levels),
+        minLevel: Math.min(...levels),
+        vocals: vocalOptions,
+        titleNorm,
+        titleRomaji: kanaToRomaji(m.title),
+        pronNorm,
+        pronRomaji: kanaToRomaji(m.pronunciation || ''),
+        creditsNorm: normalizeSekaiQueryText(
+          `${m.composer || ''} ${m.lyricist || ''} ${m.arranger || ''} ${m.id}`
+        ),
+        singersNorm: normalizeSekaiQueryText(singerAliasChunks.join(' ')),
+      });
+    }
+
+    cachedMasterDb = { entries };
+    return cachedMasterDb;
+  })();
+
+  try {
+    return await pendingLoad;
+  } finally {
+    pendingLoad = null;
+  }
+}
+
 export async function searchStaticSekaiLibrary(
   query: string,
-  page = 0
+  page = 0,
+  sortMode: SekaiSortMode = 'newest'
 ): Promise<{ items: SonolusLevelItem[]; pageCount: number }> {
   const db = await loadSekaiMasterDb();
-  const q = query.trim().toLowerCase();
-  const qNorm = normalizeSekaiQueryText(q);
+  const qRaw = query.trim().toLowerCase();
+  const qNorm = normalizeSekaiQueryText(qRaw);
+  const qCompact = qNorm.replace(/\s+/g, '');
+  const qRomaji = kanaToRomaji(qNorm).replace(/\s+/g, '');
 
-  const matchedMusics = db.musics.filter((m) => {
-    if (!q) return true;
-    const rawHaystack = [
-      m.title,
-      m.pronunciation || '',
-      m.composer || '',
-      m.lyricist || '',
-      m.arranger || '',
-      String(m.id),
-    ]
-      .join(' ')
-      .toLowerCase();
-    return rawHaystack.includes(q) || normalizeSekaiQueryText(rawHaystack).includes(qNorm);
+  const scored: { entry: IndexedMusic; score: number }[] = [];
+
+  for (const entry of db.entries) {
+    if (!qRaw) {
+      scored.push({ entry, score: 0 });
+      continue;
+    }
+
+    const tCompact = entry.titleNorm.replace(/\s+/g, '');
+    const pCompact = entry.pronNorm.replace(/\s+/g, '');
+    const tRom = entry.titleRomaji.replace(/\s+/g, '');
+    const pRom = entry.pronRomaji.replace(/\s+/g, '');
+
+    let score = 0;
+    if (entry.titleNorm === qNorm || (qCompact && tCompact === qCompact)) {
+      score = 120;
+    } else if (entry.titleNorm.startsWith(qNorm) || (qCompact && tCompact.startsWith(qCompact))) {
+      score = 95;
+    } else if (entry.titleNorm.includes(qNorm) || (qCompact && tCompact.includes(qCompact))) {
+      score = 80;
+    } else if (
+      (qNorm && entry.pronNorm.includes(qNorm)) ||
+      (qCompact && pCompact.includes(qCompact)) ||
+      (qRomaji.length >= 2 && (tRom.includes(qRomaji) || pRom.includes(qRomaji)))
+    ) {
+      score = 62;
+    } else if (
+      entry.singersNorm.includes(qNorm) ||
+      (qCompact && entry.singersNorm.replace(/\s+/g, '').includes(qCompact))
+    ) {
+      score = 48;
+    } else if (
+      entry.creditsNorm.includes(qNorm) ||
+      (qCompact && entry.creditsNorm.replace(/\s+/g, '').includes(qCompact))
+    ) {
+      score = 35;
+    }
+
+    if (score > 0) {
+      scored.push({ entry, score });
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (qRaw && b.score !== a.score) return b.score - a.score;
+    if (sortMode === 'level_desc' && b.entry.maxLevel !== a.entry.maxLevel) {
+      return b.entry.maxLevel - a.entry.maxLevel;
+    }
+    if (sortMode === 'level_asc' && a.entry.maxLevel !== b.entry.maxLevel) {
+      return a.entry.maxLevel - b.entry.maxLevel;
+    }
+    return b.entry.music.id - a.entry.music.id;
   });
 
-  const pageCount = Math.max(0, Math.ceil(matchedMusics.length / STATIC_SEKAI_PAGE_SIZE));
+  const pageCount = Math.max(0, Math.ceil(scored.length / STATIC_SEKAI_PAGE_SIZE));
   const safePage = Math.max(0, page);
   const start = safePage * STATIC_SEKAI_PAGE_SIZE;
+  const slice = scored.slice(start, start + STATIC_SEKAI_PAGE_SIZE);
   const results: SonolusLevelItem[] = [];
-  const musicSlice = matchedMusics.slice(start, start + STATIC_SEKAI_PAGE_SIZE);
 
-  for (const m of musicSlice) {
-    const vocal = db.vocalByMusic.get(m.id);
-    const diffs = db.diffsByMusic.get(m.id) || [];
-    if (!vocal || diffs.length === 0) continue;
-
+  for (const { entry } of slice) {
+    const m = entry.music;
+    const defaultVocal = entry.vocals[0];
     const paddedId = String(m.id).padStart(4, '0');
     const coverUrl = `https://storage.sekai.best/sekai-jp-assets/music/jacket/${m.assetbundleName}/${m.assetbundleName}.png`;
-    const bgmUrl = `https://storage.sekai.best/sekai-jp-assets/music/long/${vocal.assetbundleName}/${vocal.assetbundleName}.mp3`;
 
-    const pickedDiffs = [...diffs].sort(
-      (a, b) =>
-        DIFF_ORDER.indexOf(a.musicDifficulty.toLowerCase()) -
-        DIFF_ORDER.indexOf(b.musicDifficulty.toLowerCase())
-    );
-
-    const finalDiffs = pickedDiffs;
-
-    for (const d of finalDiffs) {
+    for (const d of entry.diffs) {
       const diffLower = d.musicDifficulty.toLowerCase();
       results.push({
         name: `sekai-direct-${m.id}-${diffLower}`,
         server: 'sekai',
+        musicId: m.id,
         title: m.title,
-        artists: m.composer || vocal.caption || 'Project SEKAI',
+        artists: m.composer || defaultVocal.singers || 'Project SEKAI',
         author: '世界計畫 繽紛舞台！',
         rating: d.playLevel,
         difficultyTag: diffLower.toUpperCase(),
         coverUrl,
-        bgmUrl,
+        bgmUrl: defaultVocal.bgmUrl,
         dataUrl: `https://storage.sekai.best/sekai-jp-assets/music/music_score/${paddedId}_01/${diffLower}.txt`,
         engineName: 'next-sekai',
         bgmOffsetSec: typeof m.fillerSec === 'number' && Number.isFinite(m.fillerSec) ? m.fillerSec : 0,
+        vocals: entry.vocals,
       });
     }
   }

@@ -5,6 +5,7 @@ import type {
   SkinAssets,
   SkinBgMode,
   SkinThemeStyle,
+  SkinUiTheme,
   SoundPackId,
 } from '../types/rhythm';
 
@@ -17,6 +18,7 @@ export interface NoteSkinConfig {
   bgMode: SkinBgMode;
   assets?: SkinAssets;
   authorName?: string;
+  ui?: SkinUiTheme;
   sekai: {
     tapFill: string;
     tapBorder: string;
@@ -49,6 +51,24 @@ export const NOTE_SKINS: NoteSkinConfig[] = [
     price: 0,
     themeStyle: 'classic',
     bgMode: 'follow_song',
+    ui: {
+      bgBase: '#07080C',
+      bgGradient:
+        'radial-gradient(circle at 12% 18%, rgba(20, 184, 166, 0.16) 0%, rgba(7, 8, 12, 0) 48%), radial-gradient(circle at 88% 82%, rgba(236, 72, 153, 0.12) 0%, rgba(7, 8, 12, 0) 52%), #07080C',
+      headerBg: 'rgba(10, 12, 18, 0.86)',
+      surfaceBg: 'rgba(255, 255, 255, 0.045)',
+      surfaceElevated: 'rgba(17, 25, 38, 0.92)',
+      borderColor: 'rgba(255, 255, 255, 0.09)',
+      accentPrimary: '#2DD4BF',
+      accentSecondary: '#F472B6',
+      accentOnPrimary: '#042F2E',
+      textMuted: '#94A3B8',
+      radiusCard: '16px',
+      radiusButton: '13px',
+      cdBorderColor: 'rgba(45, 212, 191, 0.72)',
+      cdGlowColor: 'rgba(45, 212, 191, 0.25)',
+      fontDisplayStyle: 'default',
+    },
     sekai: {
       tapFill: '#14E6D3',
       tapBorder: '#ECFEFF',
@@ -73,10 +93,28 @@ export const NOTE_SKINS: NoteSkinConfig[] = [
   {
     id: 'minimal-pro',
     name: '極簡競技 Pro',
-    description: '高對比純白與琥珀色幾何鍵面，高密度譜面最清晰（初始免費）',
+    description: '高對比純白與琥珀色幾何鍵面，主介面極簡銳利無干擾（初始免費）',
     price: 0,
     themeStyle: 'minimal',
     bgMode: 'follow_song',
+    ui: {
+      bgBase: '#050506',
+      bgGradient:
+        'linear-gradient(180deg, #09090B 0%, #040405 100%)',
+      headerBg: 'rgba(9, 9, 11, 0.94)',
+      surfaceBg: 'rgba(255, 255, 255, 0.035)',
+      surfaceElevated: 'rgba(20, 20, 24, 0.96)',
+      borderColor: 'rgba(255, 255, 255, 0.14)',
+      accentPrimary: '#F8FAFC',
+      accentSecondary: '#F59E0B',
+      accentOnPrimary: '#09090B',
+      textMuted: '#A1A1AA',
+      radiusCard: '10px',
+      radiusButton: '8px',
+      cdBorderColor: 'rgba(248, 250, 252, 0.72)',
+      cdGlowColor: 'rgba(255, 255, 255, 0.14)',
+      fontDisplayStyle: 'sharp',
+    },
     sekai: {
       tapFill: '#E2E8F0',
       tapBorder: '#FFFFFF',
@@ -101,10 +139,28 @@ export const NOTE_SKINS: NoteSkinConfig[] = [
   {
     id: 'sakura-idol',
     name: '櫻色舞台 Sakura',
-    description: '飄落櫻花瓣與珍珠櫻粉鍵帽，判定框帶櫻花綴飾（初始免費）',
+    description: '飄落櫻花瓣與珍珠櫻粉鍵帽，主介面渲染夢幻春櫻舞台（初始免費）',
     price: 0,
     themeStyle: 'sakura',
     bgMode: 'follow_song',
+    ui: {
+      bgBase: '#130912',
+      bgGradient:
+        'radial-gradient(circle at 18% 22%, rgba(244, 114, 182, 0.24) 0%, rgba(19, 9, 18, 0) 52%), radial-gradient(circle at 86% 78%, rgba(251, 191, 36, 0.11) 0%, rgba(19, 9, 18, 0) 54%), linear-gradient(160deg, #1A0D18 0%, #100810 100%)',
+      headerBg: 'rgba(26, 12, 24, 0.86)',
+      surfaceBg: 'rgba(251, 113, 133, 0.08)',
+      surfaceElevated: 'rgba(43, 18, 38, 0.92)',
+      borderColor: 'rgba(253, 164, 175, 0.22)',
+      accentPrimary: '#FB7185',
+      accentSecondary: '#FBBF24',
+      accentOnPrimary: '#FFF1F2',
+      textMuted: '#F9A8D4',
+      radiusCard: '20px',
+      radiusButton: '16px',
+      cdBorderColor: 'rgba(251, 113, 133, 0.78)',
+      cdGlowColor: 'rgba(251, 113, 133, 0.3)',
+      fontDisplayStyle: 'soft',
+    },
     sekai: {
       tapFill: '#FB7185',
       tapBorder: '#FFF1F2',
@@ -129,10 +185,28 @@ export const NOTE_SKINS: NoteSkinConfig[] = [
   {
     id: 'neon-prism',
     name: '霓虹賽博 Prism',
-    description: '斜切八角稜鏡音符、雷射軌道網格與雙層電光箭頭',
+    description: '斜切八角稜鏡音符、電光賽博網格主介面與雙層電光箭頭',
     price: 180,
     themeStyle: 'cyber',
     bgMode: 'follow_song',
+    ui: {
+      bgBase: '#070615',
+      bgGradient:
+        'radial-gradient(circle at 14% 25%, rgba(56, 189, 248, 0.22) 0%, rgba(7, 6, 21, 0) 50%), radial-gradient(circle at 86% 75%, rgba(168, 85, 247, 0.22) 0%, rgba(7, 6, 21, 0) 50%), linear-gradient(155deg, #0D0824 0%, #050914 100%)',
+      headerBg: 'rgba(11, 8, 28, 0.88)',
+      surfaceBg: 'rgba(56, 189, 248, 0.065)',
+      surfaceElevated: 'rgba(17, 15, 42, 0.92)',
+      borderColor: 'rgba(56, 189, 248, 0.28)',
+      accentPrimary: '#38BDF8',
+      accentSecondary: '#C084FC',
+      accentOnPrimary: '#082F49',
+      textMuted: '#A5B4FC',
+      radiusCard: '12px',
+      radiusButton: '10px',
+      cdBorderColor: 'rgba(56, 189, 248, 0.85)',
+      cdGlowColor: 'rgba(168, 85, 247, 0.34)',
+      fontDisplayStyle: 'sharp',
+    },
     sekai: {
       tapFill: '#38BDF8',
       tapBorder: '#F0F9FF',
@@ -157,10 +231,28 @@ export const NOTE_SKINS: NoteSkinConfig[] = [
   {
     id: 'ocean-starlight',
     name: '深海星辰 Aquarium',
-    description: '夢幻深海氣泡漂浮、柔光圓潤水滴音符與星芒尾跡',
+    description: '夢幻深海氣泡漂浮、柔光水滴音符與極光琉璃介面',
     price: 240,
     themeStyle: 'ocean',
     bgMode: 'follow_song',
+    ui: {
+      bgBase: '#04121B',
+      bgGradient:
+        'radial-gradient(circle at 20% 24%, rgba(45, 212, 191, 0.22) 0%, rgba(4, 18, 27, 0) 52%), radial-gradient(circle at 82% 82%, rgba(96, 165, 250, 0.18) 0%, rgba(4, 18, 27, 0) 54%), linear-gradient(180deg, #051B29 0%, #030F17 100%)',
+      headerBg: 'rgba(5, 24, 36, 0.86)',
+      surfaceBg: 'rgba(45, 212, 191, 0.06)',
+      surfaceElevated: 'rgba(8, 36, 52, 0.92)',
+      borderColor: 'rgba(94, 234, 212, 0.24)',
+      accentPrimary: '#2DD4BF',
+      accentSecondary: '#60A5FA',
+      accentOnPrimary: '#042F2E',
+      textMuted: '#7DD3FC',
+      radiusCard: '22px',
+      radiusButton: '18px',
+      cdBorderColor: 'rgba(94, 234, 212, 0.78)',
+      cdGlowColor: 'rgba(45, 212, 191, 0.30)',
+      fontDisplayStyle: 'soft',
+    },
     sekai: {
       tapFill: '#2DD4BF',
       tapBorder: '#CCFBF1',
@@ -185,10 +277,28 @@ export const NOTE_SKINS: NoteSkinConfig[] = [
   {
     id: 'christmas-eve',
     name: '聖誕奇蹟冬夜 Christmas',
-    description: '紅白柺杖糖邊軌、飄雪冬夜特效、禮物緞帶音符與聖誕金星',
+    description: '紅白柺杖糖邊軌、主介面飄雪冬夜、禮物緞帶音符與聖誕金星',
     price: 300,
     themeStyle: 'christmas',
     bgMode: 'follow_song',
+    ui: {
+      bgBase: '#0B1612',
+      bgGradient:
+        'radial-gradient(circle at 16% 20%, rgba(22, 163, 74, 0.24) 0%, rgba(11, 22, 18, 0) 52%), radial-gradient(circle at 86% 80%, rgba(239, 68, 68, 0.22) 0%, rgba(11, 22, 18, 0) 54%), linear-gradient(165deg, #0D1F18 0%, #190B0E 100%)',
+      headerBg: 'rgba(13, 28, 22, 0.88)',
+      surfaceBg: 'rgba(255, 255, 255, 0.055)',
+      surfaceElevated: 'rgba(22, 38, 31, 0.92)',
+      borderColor: 'rgba(251, 191, 36, 0.28)',
+      accentPrimary: '#FBBF24',
+      accentSecondary: '#EF4444',
+      accentOnPrimary: '#1C1917',
+      textMuted: '#BBF7D0',
+      radiusCard: '18px',
+      radiusButton: '14px',
+      cdBorderColor: 'rgba(251, 191, 36, 0.82)',
+      cdGlowColor: 'rgba(239, 68, 68, 0.28)',
+      fontDisplayStyle: 'soft',
+    },
     sekai: {
       tapFill: '#EF4444',
       tapBorder: '#FEF2F2',
@@ -213,10 +323,28 @@ export const NOTE_SKINS: NoteSkinConfig[] = [
   {
     id: 'retro-arcade',
     name: '復古像素街機 8-Bit',
-    description: '階梯像素邊角音符、8-Bit 網格軌道與復古霓虹色塊',
+    description: '階梯像素邊角音符、8-Bit 霓虹街機主介面與復古色塊',
     price: 350,
     themeStyle: 'pixel',
     bgMode: 'follow_song',
+    ui: {
+      bgBase: '#0A071B',
+      bgGradient:
+        'radial-gradient(circle at 18% 20%, rgba(34, 211, 238, 0.20) 0%, rgba(10, 7, 27, 0) 50%), radial-gradient(circle at 82% 82%, rgba(250, 204, 21, 0.14) 0%, rgba(10, 7, 27, 0) 50%), linear-gradient(180deg, #110B2B 0%, #070614 100%)',
+      headerBg: 'rgba(14, 10, 36, 0.92)',
+      surfaceBg: 'rgba(34, 211, 238, 0.06)',
+      surfaceElevated: 'rgba(22, 16, 52, 0.94)',
+      borderColor: 'rgba(250, 204, 21, 0.34)',
+      accentPrimary: '#FACC15',
+      accentSecondary: '#22D3EE',
+      accentOnPrimary: '#0F172A',
+      textMuted: '#67E8F9',
+      radiusCard: '6px',
+      radiusButton: '6px',
+      cdBorderColor: 'rgba(250, 204, 21, 0.85)',
+      cdGlowColor: 'rgba(34, 211, 238, 0.3)',
+      fontDisplayStyle: 'pixel',
+    },
     sekai: {
       tapFill: '#22D3EE',
       tapBorder: '#FFFFFF',
@@ -278,4 +406,60 @@ export function getSkinConfig(id: NoteSkinId, extraSkins?: CustomSkinDoc[]): Not
   const custom = pool.find((s) => s.id === id);
   if (custom) return custom;
   return NOTE_SKINS[0];
+}
+
+function parseHexToRgb(hex: string): [number, number, number] {
+  const clean = hex.trim().replace('#', '');
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) return [r, g, b];
+  }
+  if (clean.length >= 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) return [r, g, b];
+  }
+  return [45, 212, 191];
+}
+
+function getRelativeLuminance([r, g, b]: [number, number, number]): number {
+  const linear = [r, g, b].map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+}
+
+export function getSkinUiTheme(skin: NoteSkinConfig | CustomSkinDoc): SkinUiTheme {
+  const baseDefault = NOTE_SKINS[0].ui!;
+  if ('ui' in skin && skin.ui) return skin.ui;
+
+  const customUi = (skin as CustomSkinDoc).uiTheme;
+  const [tr, tg, tb] = parseHexToRgb(skin.sekai.tapFill);
+  const [fr, fg, fb] = parseHexToRgb(skin.sekai.flickFill);
+  const lum = getRelativeLuminance([tr, tg, tb]);
+  const accentOnPrimary = lum > 0.38 ? '#09090B' : '#FFFFFF';
+
+  const derived: SkinUiTheme = {
+    bgBase: '#07080C',
+    bgGradient: `radial-gradient(circle at 15% 20%, rgba(${tr}, ${tg}, ${tb}, 0.22) 0%, rgba(7, 8, 12, 0) 52%), radial-gradient(circle at 85% 80%, rgba(${fr}, ${fg}, ${fb}, 0.16) 0%, rgba(7, 8, 12, 0) 54%), #07080C`,
+    headerBg: 'rgba(10, 12, 18, 0.86)',
+    surfaceBg: `rgba(${tr}, ${tg}, ${tb}, 0.055)`,
+    surfaceElevated: `rgba(${Math.round(tr * 0.14)}, ${Math.round(tg * 0.14)}, ${Math.round(tb * 0.14)}, 0.92)`,
+    borderColor: `rgba(${tr}, ${tg}, ${tb}, 0.26)`,
+    accentPrimary: skin.sekai.tapFill,
+    accentSecondary: skin.sekai.flickFill,
+    accentOnPrimary,
+    textMuted: baseDefault.textMuted,
+    radiusCard: baseDefault.radiusCard,
+    radiusButton: baseDefault.radiusButton,
+    cdBorderColor: `rgba(${tr}, ${tg}, ${tb}, 0.78)`,
+    cdGlowColor: `rgba(${tr}, ${tg}, ${tb}, 0.28)`,
+    fontDisplayStyle: 'default',
+  };
+
+  return customUi ? { ...derived, ...customUi } : derived;
 }

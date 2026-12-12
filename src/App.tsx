@@ -7,8 +7,6 @@ import {
   SlidersHorizontal,
   Trophy,
   Music,
-  ChevronLeft,
-  ChevronRight,
   Loader2,
   Volume2,
   X,
@@ -29,6 +27,9 @@ import {
   Snowflake,
   Sparkles,
   Image as ImageIcon,
+  Mic2,
+  Clock,
+  ArrowUpDown,
 } from 'lucide-react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import type {
@@ -38,13 +39,16 @@ import type {
   GameMods,
   LibraryEngine,
   OsuBeatmapSet,
+  OsuSongGroup,
   OsuUnpackedDiff,
   ParsedOsuBeatmap,
   ParsedSekaiChart,
   PlayResult,
+  SkinUiTheme,
   SonolusLevelItem,
   SonolusServerKey,
   SonolusSongGroup,
+  SonolusVocalOption,
 } from './types/rhythm';
 import { parseOsuBeatmap } from './utils/osuParser';
 import { parseSonolusLevelData, parseSusChart } from './utils/sonolusParser';
@@ -52,6 +56,7 @@ import { rhythmAudio } from './utils/soundFx';
 import {
   FREE_STARTER_SKIN_IDS,
   getSkinConfig,
+  getSkinUiTheme,
   HIT_EFFECTS,
   NOTE_SKINS,
   setDynamicSkins,
@@ -66,7 +71,22 @@ import {
 import {
   searchStaticSekaiLibrary,
   searchStaticUntitledLibrary,
+  type SekaiSortMode,
 } from './utils/staticSekaiClient';
+import {
+  buildRecordsFromHistory,
+  computeClearTier,
+  getOsuDiffTier,
+  getOsuDiamonds,
+  getSonolusDiffTier,
+  getSonolusDiamonds,
+  loadClearRecords,
+  makeOsuDiffKey,
+  makeSekaiDiffKey,
+  mergeClearRecord,
+  normalizeSongMatchTitle,
+  type ClearRecordsMap,
+} from './utils/clearRecords';
 import {
   auth,
   deleteCommunityChart,
@@ -93,6 +113,9 @@ import { ChartEditor } from './components/ChartEditor';
 import { SkinWorkshop } from './components/SkinWorkshop';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { HalfCdCarousel, type HalfCdSongItem } from './components/HalfCdCarousel';
+import { DifficultyDiamonds } from './components/DifficultyDiamonds';
+import { SkinAtmosphereLayer } from './components/SkinAtmosphereLayer';
 import {
   API_BASE_STORAGE_KEY,
   DEFAULT_BACKEND_URL,
@@ -102,6 +125,7 @@ import {
 } from './utils/apiBase';
 
 const STAGE_BG = `${import.meta.env.BASE_URL}src/assets/images/rhythm_stage_bg_1796913686639.jpg`;
+const RECENT_QUERIES_STORAGE_KEY = 'osega_recent_queries_v1';
 const RESULTS_STORAGE_KEY = 'beatstage_results_v1';
 const MODS_STORAGE_KEY = 'beatstage_mods_v1';
 const WALLET_STORAGE_KEY = 'osega_wallet_v1';
@@ -123,11 +147,13 @@ const SEKAI_DIFF_ORDER: Record<string, number> = {
 
 function getSonolusBaseKey(item: SonolusLevelItem, server: SonolusServerKey): string {
   if (server === 'sekai') {
+    if (item.musicId) return `sekai-music-${item.musicId}`;
     const stripped = item.name.replace(/-(easy|normal|hard|expert|master|append)$/i, '');
     if (stripped !== item.name) return stripped;
-    return `${item.title.trim().toLowerCase()}::${item.artists.trim().toLowerCase()}`;
+    return `${normalizeSongMatchTitle(item.title)}::${item.artists.trim().toLowerCase()}`;
   }
-  return item.name;
+  const titleNorm = normalizeSongMatchTitle(item.title);
+  return titleNorm ? `untitled::${titleNorm}` : item.name;
 }
 
 function groupSonolusItems(
@@ -138,35 +164,103 @@ function groupSonolusItems(
   for (const item of items) {
     const key = getSonolusBaseKey(item, server);
     const existing = map.get(key);
+    const variantKey = `${item.artists.trim()}::${item.author.trim()}::${item.name.replace(/-(easy|normal|hard|expert|master|append)$/i, '')}`;
+    const singerLabel = item.artists || item.author || '標準版本';
+
     if (existing) {
       if (!existing.levels.some((l) => l.name === item.name)) {
         existing.levels.push(item);
       }
       if (!existing.coverUrl && item.coverUrl) existing.coverUrl = item.coverUrl;
       if (!existing.bgmUrl && item.bgmUrl) existing.bgmUrl = item.bgmUrl;
+      if (!existing.musicId && item.musicId) existing.musicId = item.musicId;
+      if (item.vocals && item.vocals.length > 0 && (!existing.vocals || item.vocals.length < item.vocals.length)) {
+        existing.vocals = item.vocals;
+      }
+      if (server === 'untitled') {
+        const variants = existing.variants || [];
+        let vTarget = variants.find((v) => v.variantKey === variantKey);
+        if (!vTarget) {
+          vTarget = {
+            variantKey,
+            singerLabel,
+            artist: item.artists,
+            coverUrl: item.coverUrl,
+            bgmUrl: item.bgmUrl,
+            levels: [],
+          };
+          variants.push(vTarget);
+        }
+        if (!vTarget.levels.some((l) => l.name === item.name)) {
+          vTarget.levels.push(item);
+        }
+        existing.variants = variants;
+      }
     } else {
       map.set(key, {
         groupKey: key,
         server: item.server,
+        musicId: item.musicId,
         title: item.title,
         artists: item.artists,
         author: item.author,
         coverUrl: item.coverUrl,
         bgmUrl: item.bgmUrl,
         levels: [item],
+        vocals: item.vocals,
+        variants:
+          server === 'untitled'
+            ? [
+                {
+                  variantKey,
+                  singerLabel,
+                  artist: item.artists,
+                  coverUrl: item.coverUrl,
+                  bgmUrl: item.bgmUrl,
+                  levels: [item],
+                },
+              ]
+            : undefined,
       });
     }
   }
   const groups = Array.from(map.values());
-  for (const g of groups) {
-    g.levels.sort((a, b) => {
+  const sortLevels = (arr: SonolusLevelItem[]) =>
+    arr.sort((a, b) => {
       const oa = SEKAI_DIFF_ORDER[a.difficultyTag.toUpperCase()] ?? 99;
       const ob = SEKAI_DIFF_ORDER[b.difficultyTag.toUpperCase()] ?? 99;
       if (oa !== ob) return oa - ob;
       return (a.rating || 0) - (b.rating || 0);
     });
+
+  for (const g of groups) {
+    sortLevels(g.levels);
+    if (g.variants) {
+      for (const v of g.variants) sortLevels(v.levels);
+    }
   }
   return groups;
+}
+
+function groupOsuSets(sets: OsuBeatmapSet[]): OsuSongGroup[] {
+  const map = new Map<string, OsuSongGroup>();
+  for (const set of sets) {
+    const normTitle = normalizeSongMatchTitle(set.title);
+    const key = normTitle ? `osu::${normTitle}` : `osu::id::${set.id}`;
+    const existing = map.get(key);
+    if (existing) {
+      if (!existing.variants.some((v) => v.id === set.id)) {
+        existing.variants.push(set);
+      }
+    } else {
+      map.set(key, {
+        groupKey: key,
+        title: set.title,
+        variants: [set],
+      });
+    }
+  }
+  return Array.from(map.values());
 }
 
 function pickPreferredDiffIdx(levels: SonolusLevelItem[]): number {
@@ -254,6 +348,8 @@ type ActiveSession =
       beatmap: ParsedOsuBeatmap;
       audioBuffer: AudioBuffer;
       coverUrl: string;
+      songKey?: string;
+      difficultyKey?: string;
       returnToEditor?: boolean;
     }
   | {
@@ -264,6 +360,8 @@ type ActiveSession =
       artist: string;
       difficulty: string;
       coverUrl: string;
+      songKey?: string;
+      difficultyKey?: string;
       returnToEditor?: boolean;
     };
 
@@ -289,6 +387,16 @@ function BeatStageApp() {
   const [query, setQuery] = useState('');
   const [osuStatus, setOsuStatus] = useState<'ranked' | 'loved' | 'all'>('ranked');
   const [sonolusServer, setSonolusServer] = useState<SonolusServerKey>('sekai');
+  const [sekaiSort, setSekaiSort] = useState<SekaiSortMode>('newest');
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [recentQueries, setRecentQueries] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(RECENT_QUERIES_STORAGE_KEY);
+      return saved ? (JSON.parse(saved) as string[]).slice(0, 6) : [];
+    } catch {
+      return [];
+    }
+  });
 
   const [osuItems, setOsuItems] = useState<OsuBeatmapSet[]>([]);
   const [sonolusItems, setSonolusItems] = useState<SonolusLevelItem[]>([]);
@@ -296,11 +404,13 @@ function BeatStageApp() {
   const [osuHasMore, setOsuHasMore] = useState(false);
   const [sonolusPageCount, setSonolusPageCount] = useState(1);
   const [loadingList, setLoadingList] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [listError, setListError] = useState('');
-  const songListRef = useRef<HTMLDivElement | null>(null);
   const osuReqIdRef = useRef(0);
   const sonolusReqIdRef = useRef(0);
   const selectingOsuIdRef = useRef<number | null>(null);
+  const osuUnpackTimerRef = useRef<number | null>(null);
+  const searchSkipFirstDebounceRef = useRef(true);
 
   // Community charts state
   const [communityCharts, setCommunityCharts] = useState<CommunityChartDoc[]>([]);
@@ -308,23 +418,54 @@ function BeatStageApp() {
   const [loadingCommunity, setLoadingCommunity] = useState(false);
   const [communityError, setCommunityError] = useState('');
 
-  // Selected items & unpacked osu diffs
+  // Selected items, multi-singer variants & unpacked osu diffs
+  const [selectedOsuGroupKey, setSelectedOsuGroupKey] = useState<string | null>(null);
   const [selectedOsuSet, setSelectedOsuSet] = useState<OsuBeatmapSet | null>(null);
   const [unpackedDiffs, setUnpackedDiffs] = useState<OsuUnpackedDiff[]>([]);
   const [selectedUnpackedIdx, setSelectedUnpackedIdx] = useState(0);
   const [unpackingSet, setUnpackingSet] = useState(false);
   const [selectedSonolusGroup, setSelectedSonolusGroup] = useState<SonolusSongGroup | null>(null);
+  const [selectedSonolusVariantIdx, setSelectedSonolusVariantIdx] = useState(0);
+  const [selectedVocalIdx, setSelectedVocalIdx] = useState(0);
   const [selectedSonolusDiffIdx, setSelectedSonolusDiffIdx] = useState(0);
-  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
-  const selectedSonolus: SonolusLevelItem | null = selectedSonolusGroup
-    ? selectedSonolusGroup.levels[selectedSonolusDiffIdx] || selectedSonolusGroup.levels[0] || null
-    : null;
+  const osuGroups = React.useMemo(() => groupOsuSets(osuItems), [osuItems]);
+  const selectedOsuGroup = React.useMemo(() => {
+    if (!selectedOsuGroupKey) {
+      return osuGroups.find((g) => g.variants.some((v) => v.id === selectedOsuSet?.id)) || null;
+    }
+    return osuGroups.find((g) => g.groupKey === selectedOsuGroupKey) || null;
+  }, [osuGroups, selectedOsuGroupKey, selectedOsuSet]);
 
   const sonolusGroups = React.useMemo(
     () => groupSonolusItems(sonolusItems, sonolusServer),
     [sonolusItems, sonolusServer]
   );
+
+  const activeSonolusLevels: SonolusLevelItem[] = React.useMemo(() => {
+    if (!selectedSonolusGroup) return [];
+    const variant = selectedSonolusGroup.variants?.[selectedSonolusVariantIdx];
+    return variant ? variant.levels : selectedSonolusGroup.levels;
+  }, [selectedSonolusGroup, selectedSonolusVariantIdx]);
+
+  const activeSonolusVocals: SonolusVocalOption[] = React.useMemo(() => {
+    if (!selectedSonolusGroup) return [];
+    return selectedSonolusGroup.vocals || [];
+  }, [selectedSonolusGroup]);
+
+  const selectedVocal: SonolusVocalOption | null =
+    activeSonolusVocals[selectedVocalIdx] || activeSonolusVocals[0] || null;
+
+  const selectedSonolus: SonolusLevelItem | null = React.useMemo(() => {
+    const base = activeSonolusLevels[selectedSonolusDiffIdx] || activeSonolusLevels[0] || null;
+    if (!base) return null;
+    if (!selectedVocal) return base;
+    return {
+      ...base,
+      bgmUrl: selectedVocal.bgmUrl,
+      artists: `${base.artists}${selectedVocal.singers ? ` · ${selectedVocal.singers}` : ''}`,
+    };
+  }, [activeSonolusLevels, selectedSonolusDiffIdx, selectedVocal]);
 
   // Wallet, Custom Skins & Community Skin Shop
   const [wallet, setWallet] = useState<SkinWallet>(() => {
@@ -396,19 +537,12 @@ function BeatStageApp() {
     return `${base}${path}`;
   };
 
-  const isWideLayout = () =>
-    typeof window !== 'undefined' &&
-    (window.innerWidth >= 1024 ||
-      (window.innerWidth > window.innerHeight && window.innerWidth >= 540));
-
   useEffect(() => {
-    const onResize = () => {
-      if (isWideLayout()) {
-        setMobileDetailOpen(false);
+    return () => {
+      if (osuUnpackTimerRef.current) {
+        window.clearTimeout(osuUnpackTimerRef.current);
       }
     };
-    window.addEventListener('resize', onResize, { passive: true });
-    return () => window.removeEventListener('resize', onResize);
   }, []);
 
   const launchPlaySession = (session: ActiveSession) => {
@@ -432,6 +566,16 @@ function BeatStageApp() {
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
+    }
+  });
+
+  const [clearRecords, setClearRecords] = useState<ClearRecordsMap>(() => {
+    try {
+      const savedHist = localStorage.getItem(RESULTS_STORAGE_KEY);
+      const parsedHist = savedHist ? (JSON.parse(savedHist) as PlayResult[]) : [];
+      return buildRecordsFromHistory(loadClearRecords(), parsedHist);
+    } catch {
+      return loadClearRecords();
     }
   });
 
@@ -582,11 +726,17 @@ function BeatStageApp() {
   const fetchOsuLibrary = async (
     searchQuery: string,
     statusFilter = osuStatus,
-    page = 0
+    page = 0,
+    append = false
   ) => {
     const reqId = ++osuReqIdRef.current;
     try {
-      setLoadingList(true);
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        setLoadingList(true);
+        setLoadingMore(false);
+      }
       setListError('');
       const safePage = Math.max(0, page);
       const offset = safePage * OSU_PAGE_SIZE;
@@ -622,21 +772,37 @@ function BeatStageApp() {
         }
       }
       if (reqId !== osuReqIdRef.current) return;
-      setOsuItems(items);
-      setOsuHasMore(hasMore);
-      if (
-        items.length > 0 &&
-        !selectedOsuSet &&
-        isWideLayout()
-      ) {
-        void handleSelectOsuSet(items[0], false);
+      if (append) {
+        setOsuItems((prev) => {
+          const seen = new Set(prev.map((s) => s.id));
+          const merged = [...prev];
+          for (const item of items) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+      } else {
+        setOsuItems(items);
+        const groups = groupOsuSets(items);
+        if (
+          groups.length > 0 &&
+          (!selectedOsuSet || !items.some((s) => s.id === selectedOsuSet.id))
+        ) {
+          setSelectedOsuGroupKey(groups[0].groupKey);
+          void handleSelectOsuSet(groups[0].variants[0], true);
+        }
       }
+      setOsuHasMore(hasMore);
     } catch (err) {
       if (reqId !== osuReqIdRef.current) return;
-      setListError(getErrMsg(err, '搜尋 osu! 曲庫失敗'));
+      if (!append) setListError(getErrMsg(err, '搜尋 osu! 曲庫失敗'));
     } finally {
       if (reqId === osuReqIdRef.current) {
         setLoadingList(false);
+        setLoadingMore(false);
       }
     }
   };
@@ -644,11 +810,18 @@ function BeatStageApp() {
   const fetchSonolusLibrary = async (
     searchQuery: string,
     serverKey = sonolusServer,
-    page = 0
+    page = 0,
+    append = false,
+    sortMode = sekaiSort
   ) => {
     const reqId = ++sonolusReqIdRef.current;
     try {
-      setLoadingList(true);
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        setLoadingList(true);
+        setLoadingMore(false);
+      }
       setListError('');
       const safePage = Math.max(0, page);
       const hasCustomBackend = Boolean(customApiBase || ENV_API_BASE);
@@ -664,19 +837,18 @@ function BeatStageApp() {
         try {
           const res =
             serverKey === 'sekai'
-              ? await searchStaticSekaiLibrary(searchQuery, safePage)
+              ? await searchStaticSekaiLibrary(searchQuery, safePage, sortMode)
               : await searchStaticUntitledLibrary(searchQuery, safePage);
           items = res.items;
           pageCount = res.pageCount;
 
-          // If static SEKAI search yields 0 hits for a localized query (e.g. EN/TC title),
-          // only accept the hosted backend response if it actually filtered (<400 pages).
           if (serverKey === 'sekai' && trimmedQuery && items.length === 0 && hasCustomBackend) {
             try {
               const params = new URLSearchParams({
                 server: serverKey,
                 q: searchQuery,
                 page: String(safePage),
+                sort: sortMode,
               });
               const json = await fetchJsonSafe<{ pageCount?: number; items?: SonolusLevelItem[] }>(
                 apiUrl(`/api/sonolus/search?${params.toString()}`),
@@ -688,7 +860,7 @@ function BeatStageApp() {
                 pageCount = pc;
               }
             } catch {
-              // Keep static empty result if fallback backend is sleeping or unavailable
+              // Keep static empty result
             }
           }
         } catch (staticErr) {
@@ -697,6 +869,7 @@ function BeatStageApp() {
               server: serverKey,
               q: searchQuery,
               page: String(safePage),
+              sort: sortMode,
             });
             const json = await fetchJsonSafe<{ pageCount?: number; items?: SonolusLevelItem[] }>(
               apiUrl(`/api/sonolus/search?${params.toString()}`),
@@ -714,6 +887,7 @@ function BeatStageApp() {
             server: serverKey,
             q: searchQuery,
             page: String(safePage),
+            sort: sortMode,
           });
           const json = await fetchJsonSafe<{ pageCount?: number; items?: SonolusLevelItem[] }>(
             apiUrl(`/api/sonolus/search?${params.toString()}`),
@@ -722,7 +896,6 @@ function BeatStageApp() {
           setIsStaticHost(false);
           items = json.items || [];
           pageCount = typeof json.pageCount === 'number' ? json.pageCount : 1;
-          // Guard against empty results OR an outdated backend ignoring keywords and returning all pages
           const backendIgnoredQuery =
             Boolean(trimmedQuery) &&
             (items.length === 0 ||
@@ -731,7 +904,7 @@ function BeatStageApp() {
           if (backendIgnoredQuery) {
             const fallbackRes =
               serverKey === 'sekai'
-                ? await searchStaticSekaiLibrary(searchQuery, safePage)
+                ? await searchStaticSekaiLibrary(searchQuery, safePage, sortMode)
                 : await searchStaticUntitledLibrary(searchQuery, safePage);
             if (
               fallbackRes.items.length > 0 ||
@@ -749,7 +922,7 @@ function BeatStageApp() {
           if (err instanceof BackendUnavailableError || serverKey === 'sekai') {
             const res =
               serverKey === 'sekai'
-                ? await searchStaticSekaiLibrary(searchQuery, safePage)
+                ? await searchStaticSekaiLibrary(searchQuery, safePage, sortMode)
                 : await searchStaticUntitledLibrary(searchQuery, safePage);
             items = res.items;
             pageCount = res.pageCount;
@@ -760,24 +933,42 @@ function BeatStageApp() {
       }
 
       if (reqId !== sonolusReqIdRef.current) return;
-      setSonolusItems(items);
-      setSonolusPageCount(pageCount);
-      const groups = groupSonolusItems(items, serverKey);
-      if (
-        groups.length > 0 &&
-        (!selectedSonolusGroup ||
-          selectedSonolusGroup.server !== serverKey ||
-          !groups.some((g) => g.groupKey === selectedSonolusGroup.groupKey))
-      ) {
-        setSelectedSonolusGroup(groups[0]);
-        setSelectedSonolusDiffIdx(pickPreferredDiffIdx(groups[0].levels));
+      if (append) {
+        setSonolusItems((prev) => {
+          const seen = new Set(prev.map((i) => `${i.server}::${i.name}`));
+          const merged = [...prev];
+          for (const item of items) {
+            const k = `${item.server}::${item.name}`;
+            if (!seen.has(k)) {
+              seen.add(k);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+      } else {
+        setSonolusItems(items);
+        const groups = groupSonolusItems(items, serverKey);
+        if (
+          groups.length > 0 &&
+          (!selectedSonolusGroup ||
+            selectedSonolusGroup.server !== serverKey ||
+            !groups.some((g) => g.groupKey === selectedSonolusGroup.groupKey))
+        ) {
+          setSelectedSonolusGroup(groups[0]);
+          setSelectedSonolusVariantIdx(0);
+          setSelectedVocalIdx(0);
+          setSelectedSonolusDiffIdx(pickPreferredDiffIdx(groups[0].levels));
+        }
       }
+      setSonolusPageCount(pageCount);
     } catch (err) {
       if (reqId !== sonolusReqIdRef.current) return;
-      setListError(getErrMsg(err, '搜尋世界企劃曲庫失敗'));
+      if (!append) setListError(getErrMsg(err, '搜尋世界企劃曲庫失敗'));
     } finally {
       if (reqId === sonolusReqIdRef.current) {
         setLoadingList(false);
+        setLoadingMore(false);
       }
     }
   };
@@ -795,49 +986,84 @@ function BeatStageApp() {
     }
   };
 
+  const recordSearchQuery = (qText: string) => {
+    const clean = qText.trim();
+    if (!clean) return;
+    setRecentQueries((prev) => {
+      const next = [clean, ...prev.filter((item) => item !== clean)].slice(0, 6);
+      try {
+        localStorage.setItem(RECENT_QUERIES_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
   useEffect(() => {
     if (activeTab === 'library') {
       setLibraryPage(0);
       if (engine === 'osu') {
-        void fetchOsuLibrary(query, osuStatus, 0);
+        void fetchOsuLibrary(query, osuStatus, 0, false);
       } else {
-        void fetchSonolusLibrary(query, sonolusServer, 0);
+        void fetchSonolusLibrary(query, sonolusServer, 0, false, sekaiSort);
       }
     } else if (activeTab === 'community') {
       void loadCommunity();
     }
-  }, [engine, osuStatus, sonolusServer, activeTab]);
+  }, [engine, osuStatus, sonolusServer, sekaiSort, activeTab]);
+
+  // Smooth 360ms debounced live search while typing
+  useEffect(() => {
+    if (searchSkipFirstDebounceRef.current) {
+      searchSkipFirstDebounceRef.current = false;
+      return;
+    }
+    if (activeTab !== 'library') return;
+    const timer = window.setTimeout(() => {
+      setLibraryPage(0);
+      if (engine === 'osu') {
+        void fetchOsuLibrary(query, osuStatus, 0, false);
+      } else {
+        void fetchSonolusLibrary(query, sonolusServer, 0, false, sekaiSort);
+      }
+    }, 360);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  const runImmediateSearch = (nextQuery: string) => {
+    setQuery(nextQuery);
+    setSearchFocused(false);
+    recordSearchQuery(nextQuery);
+    setLibraryPage(0);
+    if (engine === 'osu') {
+      void fetchOsuLibrary(nextQuery, osuStatus, 0, false);
+    } else {
+      void fetchSonolusLibrary(nextQuery, sonolusServer, 0, false, sekaiSort);
+    }
+  };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setLibraryPage(0);
+    runImmediateSearch(query);
+  };
+
+  const handleLoadMoreLibrary = () => {
+    if (loadingList || loadingMore) return;
     if (engine === 'osu') {
-      void fetchOsuLibrary(query, osuStatus, 0);
+      if (!osuHasMore) return;
+      const nextPage = libraryPage + 1;
+      setLibraryPage(nextPage);
+      void fetchOsuLibrary(query, osuStatus, nextPage, true);
     } else {
-      void fetchSonolusLibrary(query, sonolusServer, 0);
+      if (libraryPage + 1 >= sonolusPageCount) return;
+      const nextPage = libraryPage + 1;
+      setLibraryPage(nextPage);
+      void fetchSonolusLibrary(query, sonolusServer, nextPage, true, sekaiSort);
     }
   };
 
-  const handlePageChange = (nextPage: number) => {
-    if (loadingList) return;
-    const targetPage = Math.max(0, nextPage);
-    setLibraryPage(targetPage);
-    if (engine === 'osu') {
-      void fetchOsuLibrary(query, osuStatus, targetPage);
-    } else {
-      void fetchSonolusLibrary(query, sonolusServer, targetPage);
-    }
-    songListRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handleSelectOsuSet = async (set: OsuBeatmapSet, openDrawer = true) => {
-    selectingOsuIdRef.current = set.id;
-    setSelectedOsuSet(set);
-    setLaunchError('');
-    setUnpackedDiffs([]);
-    setSelectedUnpackedIdx(0);
-    if (openDrawer && !isWideLayout()) setMobileDetailOpen(true);
-
+  const loadOsuSetDiffs = async (set: OsuBeatmapSet) => {
     try {
       setUnpackingSet(true);
       let allDiffs: OsuUnpackedDiff[] = [];
@@ -875,11 +1101,50 @@ function BeatStageApp() {
     }
   };
 
+  const handleSelectOsuSet = (set: OsuBeatmapSet, immediate = true) => {
+    selectingOsuIdRef.current = set.id;
+    setSelectedOsuSet(set);
+    setLaunchError('');
+    setUnpackedDiffs([]);
+    setSelectedUnpackedIdx(0);
+
+    if (osuUnpackTimerRef.current) {
+      window.clearTimeout(osuUnpackTimerRef.current);
+      osuUnpackTimerRef.current = null;
+    }
+
+    if (immediate) {
+      void loadOsuSetDiffs(set);
+    } else {
+      setUnpackingSet(true);
+      osuUnpackTimerRef.current = window.setTimeout(() => {
+        osuUnpackTimerRef.current = null;
+        void loadOsuSetDiffs(set);
+      }, 240);
+    }
+  };
+
+  const handleSelectOsuGroup = (group: OsuSongGroup, immediate = false) => {
+    setSelectedOsuGroupKey(group.groupKey);
+    const preferredVariant = group.variants[0];
+    if (preferredVariant) {
+      handleSelectOsuSet(preferredVariant, immediate);
+    }
+  };
+
   const handleSelectSonolusGroup = (group: SonolusSongGroup) => {
     setSelectedSonolusGroup(group);
+    setSelectedSonolusVariantIdx(0);
+    setSelectedVocalIdx(0);
     setSelectedSonolusDiffIdx(pickPreferredDiffIdx(group.levels));
     setLaunchError('');
-    if (!isWideLayout()) setMobileDetailOpen(true);
+  };
+
+  const handleSelectSonolusVariant = (variantIdx: number) => {
+    if (!selectedSonolusGroup?.variants?.[variantIdx]) return;
+    setSelectedSonolusVariantIdx(variantIdx);
+    const vLevels = selectedSonolusGroup.variants[variantIdx].levels;
+    setSelectedSonolusDiffIdx(pickPreferredDiffIdx(vLevels));
   };
 
   const startOsuPlay = async () => {
@@ -950,12 +1215,13 @@ function BeatStageApp() {
       const parsed = parseOsuBeatmap(osuText);
       const audioBuffer = await rhythmAudio.decodeAudio(audioArrayBuf!);
 
-      setMobileDetailOpen(false);
       launchPlaySession({
         kind: 'osu',
         beatmap: parsed,
         audioBuffer,
         coverUrl: bgUrl,
+        songKey: `osu:id:${selectedOsuSet.id}`,
+        difficultyKey: makeOsuDiffKey(selectedOsuSet.id, parsed.title || selectedOsuSet.title, parsed.version || targetDiff.version),
       });
     } catch (err) {
       setLaunchError(getErrMsg(err, '啟動 osu! 譜面失敗'));
@@ -1041,7 +1307,6 @@ function BeatStageApp() {
       const audioArrayBuf = await audioRes.arrayBuffer();
       const audioBuffer = await rhythmAudio.decodeAudio(audioArrayBuf);
 
-      setMobileDetailOpen(false);
       launchPlaySession({
         kind: 'sekai',
         chart: parsed,
@@ -1050,6 +1315,8 @@ function BeatStageApp() {
         artist: selectedSonolus.artists,
         difficulty: `${selectedSonolus.difficultyTag} Lv.${selectedSonolus.rating}`,
         coverUrl: selectedSonolus.coverUrl,
+        songKey: selectedSonolus.musicId ? `sekai:id:${selectedSonolus.musicId}` : `sekai:level:${selectedSonolus.name}`,
+        difficultyKey: makeSekaiDiffKey(selectedSonolus.musicId, selectedSonolus.title, selectedSonolus.difficultyTag),
       });
     } catch (err) {
       setLaunchError(getErrMsg(err, '啟動譜面失敗'));
@@ -1089,7 +1356,6 @@ function BeatStageApp() {
       }
       const audioBuffer = await rhythmAudio.decodeAudio(audioBufRaw);
 
-      setMobileDetailOpen(false);
       setEditorSession({
         song: {
           title: selectedOsuSet.title,
@@ -1135,7 +1401,6 @@ function BeatStageApp() {
       if (!audioRes.ok) throw new Error('無法載入歌曲音訊');
       const audioBuffer = await rhythmAudio.decodeAudio(await audioRes.arrayBuffer());
 
-      setMobileDetailOpen(false);
       setEditorSession({
         song: {
           title: selectedSonolus.title,
@@ -1402,11 +1667,33 @@ function BeatStageApp() {
 
   const handleGameFinish = (result: PlayResult) => {
     const returnToEditor = activeSession?.returnToEditor;
+    const sessionDifficultyKey = activeSession?.difficultyKey;
+    const sessionSongKey = activeSession?.songKey;
     setActiveSession(null);
     if (returnToEditor) return; // Return cleanly back to editor after playtest
 
     const coinsEarned = calculateCoinsEarned(result);
-    const enrichedResult: PlayResult = { ...result, coinsEarned };
+    const enrichedResult: PlayResult = {
+      ...result,
+      coinsEarned,
+      songKey: sessionSongKey,
+      difficultyKey: sessionDifficultyKey,
+    };
+
+    const clearTier = computeClearTier(enrichedResult);
+    if (clearTier !== 'none') {
+      const diffClean = enrichedResult.difficulty.replace(/\s+Lv\.\d+.*$/i, '').trim();
+      const titleKey =
+        enrichedResult.engine === 'sekai'
+          ? makeSekaiDiffKey(undefined, enrichedResult.title, diffClean)
+          : makeOsuDiffKey(undefined, enrichedResult.title, diffClean);
+      const keysToUpdate = [titleKey];
+      if (sessionDifficultyKey) keysToUpdate.push(sessionDifficultyKey);
+      if (sessionSongKey && sessionSongKey.startsWith('sekai:level:')) {
+        keysToUpdate.push(sessionSongKey);
+      }
+      setClearRecords((prev) => mergeClearRecord(prev, keysToUpdate, clearTier));
+    }
 
     if (coinsEarned > 0) {
       setWallet((prevWallet) => {
@@ -1522,23 +1809,121 @@ function BeatStageApp() {
     );
   }
 
-  const isSekaiTheme = engine === 'sekai' || activeTab === 'community';
-  const accentBtn = isSekaiTheme
-    ? 'bg-teal-500 hover:bg-teal-400 text-slate-950'
-    : 'bg-pink-500 hover:bg-pink-400 text-white';
+  const activeSkinConfig = getSkinConfig(mods.skinId, [...localCustomSkins, ...communitySkins]);
+  const activeSkinUi = getSkinUiTheme(activeSkinConfig);
+
+  const cdItems: HalfCdSongItem[] = React.useMemo(() => {
+    if (engine === 'osu') {
+      return osuGroups.map((group) => {
+        const set = group.variants[0];
+        const minStar = set.beatmaps[0]?.stars ?? 0;
+        const maxStar = set.beatmaps[set.beatmaps.length - 1]?.stars ?? 0;
+        const versionHint = group.variants.length > 1 ? ` · ${group.variants.length} 位歌手/版本` : '';
+        return {
+          id: group.groupKey,
+          title: group.title,
+          artist:
+            group.variants.length > 1
+              ? `${set.artist} 等 ${group.variants.length} 個版本`
+              : set.artist,
+          metaText: `${Math.round(set.bpm)} BPM · ★${minStar.toFixed(1)}–${maxStar.toFixed(1)}${versionHint}`,
+          badgeText: set.creator,
+          coverUrl: set.coverUrl,
+          proxyCover: false,
+          previewUrl: set.previewUrl,
+          diamonds: getOsuDiamonds(set, clearRecords, history),
+        };
+      });
+    }
+    const useProxy = !isStaticHost || Boolean(customApiBase || ENV_API_BASE);
+    return sonolusGroups.map((group) => {
+      const minLv = Math.min(...group.levels.map((l) => l.rating || 0));
+      const maxLv = Math.max(...group.levels.map((l) => l.rating || 0));
+      const vocalCount = group.vocals?.length || group.variants?.length || 0;
+      const vocalHint = vocalCount > 1 ? ` · ${vocalCount} 種音源` : '';
+      return {
+        id: group.groupKey,
+        title: group.title,
+        artist: group.artists,
+        metaText:
+          group.levels.length > 1
+            ? `Lv.${minLv}–${maxLv} · ${group.levels.length} 難度${vocalHint}`
+            : `${group.levels[0].difficultyTag} · Lv.${group.levels[0].rating}${vocalHint}`,
+        badgeText: group.author || 'SEKAI',
+        coverUrl: group.coverUrl,
+        proxyCover: useProxy && !group.coverUrl.includes('storage.sekai.best'),
+        previewUrl: group.bgmUrl,
+        diamonds: getSonolusDiamonds(group.levels, clearRecords, history),
+      };
+    });
+  }, [engine, osuGroups, sonolusGroups, isStaticHost, customApiBase, clearRecords, history]);
+
+  const activeCdIndex = React.useMemo(() => {
+    if (engine === 'osu') {
+      const idx = osuGroups.findIndex(
+        (g) =>
+          g.groupKey === selectedOsuGroup?.groupKey ||
+          g.variants.some((v) => v.id === selectedOsuSet?.id)
+      );
+      return idx >= 0 ? idx : 0;
+    }
+    const idx = sonolusGroups.findIndex((g) => g.groupKey === selectedSonolusGroup?.groupKey);
+    return idx >= 0 ? idx : 0;
+  }, [engine, osuGroups, selectedOsuGroup, selectedOsuSet, sonolusGroups, selectedSonolusGroup]);
+
+  const handleCdSelectIndex = (idx: number) => {
+    if (engine === 'osu') {
+      const target = osuGroups[idx];
+      if (target) handleSelectOsuGroup(target, false);
+    } else {
+      const target = sonolusGroups[idx];
+      if (target) handleSelectSonolusGroup(target);
+    }
+  };
+
+  const cycleOwnedSkinQuick = () => {
+    const pool = ownedSkinsList.length > 0 ? ownedSkinsList : NOTE_SKINS.slice(0, 3);
+    const idx = pool.findIndex((s) => s.id === mods.skinId);
+    const next = pool[(idx + 1) % pool.length];
+    setMods((m) => ({ ...m, skinId: next.id }));
+  };
+
+  const quickSearchPresets =
+    engine === 'sekai'
+      ? ['初音未來', '宵崎奏', '曉山瑞希', '千本桜', '天ノ弱', 'アイドル']
+      : ['YOASOBI', 'Ado', 'Vocaloid', 'Touhou', 'Camellia', 'Kenshi'];
 
   return (
-    <div className="min-h-[100dvh] bg-[#090B10] text-slate-100 flex flex-col">
+    <div
+      className="fixed-app-screen text-slate-100 flex flex-col overflow-hidden transition-[background] duration-300"
+      style={{
+        backgroundColor: activeSkinUi.bgBase,
+        background: activeSkinUi.bgGradient,
+      }}
+    >
+      <SkinAtmosphereLayer
+        themeStyle={activeSkinConfig.themeStyle}
+        bgMode={activeSkinConfig.bgMode}
+        assets={activeSkinConfig.assets}
+      />
+
       {/* Top Bar */}
-      <header className="border-b border-white/10 bg-[#0D1018]/90 backdrop-blur-md px-safe">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 compact-landscape:h-11 flex items-center justify-between gap-2 sm:gap-4 lg:gap-8">
+      <header
+        className="relative z-20 shrink-0 border-b backdrop-blur-2xl px-safe transition-colors duration-300"
+        style={{
+          backgroundColor: activeSkinUi.headerBg,
+          borderColor: activeSkinUi.borderColor,
+        }}
+      >
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-12 sm:h-14 compact-landscape:h-10 flex items-center justify-between gap-2 sm:gap-4 lg:gap-8">
           <div className="flex items-center gap-2 shrink-0">
             <img
               src={`${import.meta.env.BASE_URL}icon.png`}
               alt="Osega"
-              className="w-8 h-8 compact-landscape:w-7 compact-landscape:h-7 rounded-lg shadow-sm border border-white/15 object-cover"
+              className="w-7 h-7 sm:w-8 sm:h-8 compact-landscape:w-6 compact-landscape:h-6 rounded-[9px] shadow-sm border object-cover"
+              style={{ borderColor: activeSkinUi.borderColor }}
             />
-            <span className="font-display text-lg compact-landscape:text-base font-extrabold tracking-tight text-white whitespace-nowrap">
+            <span className="font-display text-base sm:text-lg compact-landscape:text-sm font-black tracking-tight text-white whitespace-nowrap">
               Osega
             </span>
           </div>
@@ -1550,9 +1935,14 @@ function BeatStageApp() {
                 setEngine('sekai');
                 setActiveTab('library');
               }}
+              style={
+                activeTab === 'library' && engine === 'sekai'
+                  ? { color: activeSkinUi.accentPrimary, borderColor: activeSkinUi.accentPrimary }
+                  : undefined
+              }
               className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'library' && engine === 'sekai'
-                  ? 'text-teal-400 border-b-2 border-teal-400'
+                  ? 'border-b-2 font-bold'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -1564,9 +1954,14 @@ function BeatStageApp() {
                 setEngine('osu');
                 setActiveTab('library');
               }}
+              style={
+                activeTab === 'library' && engine === 'osu'
+                  ? { color: activeSkinUi.accentSecondary, borderColor: activeSkinUi.accentSecondary }
+                  : undefined
+              }
               className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'library' && engine === 'osu'
-                  ? 'text-pink-400 border-b-2 border-pink-400'
+                  ? 'border-b-2 font-bold'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -1575,9 +1970,14 @@ function BeatStageApp() {
             <button
               type="button"
               onClick={() => setActiveTab('community')}
+              style={
+                activeTab === 'community'
+                  ? { color: activeSkinUi.accentPrimary, borderColor: activeSkinUi.accentPrimary }
+                  : undefined
+              }
               className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'community'
-                  ? 'text-teal-300 border-b-2 border-teal-300'
+                  ? 'border-b-2 font-bold'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -1586,9 +1986,14 @@ function BeatStageApp() {
             <button
               type="button"
               onClick={() => setActiveTab('history')}
+              style={
+                activeTab === 'history'
+                  ? { color: activeSkinUi.accentPrimary, borderColor: activeSkinUi.accentPrimary }
+                  : undefined
+              }
               className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'history'
-                  ? 'text-white border-b-2 border-white'
+                  ? 'border-b-2 font-bold'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -1597,9 +2002,14 @@ function BeatStageApp() {
             <button
               type="button"
               onClick={() => setActiveTab('settings')}
+              style={
+                activeTab === 'settings'
+                  ? { color: activeSkinUi.accentPrimary, borderColor: activeSkinUi.accentPrimary }
+                  : undefined
+              }
               className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'settings'
-                  ? 'text-white border-b-2 border-white'
+                  ? 'border-b-2 font-bold'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -1661,13 +2071,15 @@ function BeatStageApp() {
       </header>
 
       {/* Main Content Workspace */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 px-safe pt-4 compact-landscape:pt-2.5 pb-24 wide:pb-4 lg:pb-8">
+      <main className="relative z-10 flex-1 min-h-0 overflow-hidden max-w-7xl w-full mx-auto px-3 sm:px-6 px-safe pt-2 sm:pt-3.5 compact-landscape:pt-1.5 pb-0 wide:pb-3 lg:pb-5 flex flex-col">
         {/* === COMMUNITY CHARTS TAB === */}
         {activeTab === 'community' && (
-          <section className="space-y-4">
+          <section className="flex-1 min-h-0 overflow-y-auto overscroll-contain space-y-4 pr-0.5 pb-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h1 className="font-display text-2xl font-bold text-white">社群自製譜面廣場</h1>
+                <h1 className="font-display text-xl sm:text-2xl font-black tracking-tight text-white">
+                  社群自製譜面廣場
+                </h1>
                 <p className="text-xs text-slate-400 mt-0.5">
                   遊玩玩家自製上傳的世界企劃與 osu! 譜面，或從曲庫選歌即時打擊製譜
                 </p>
@@ -1676,7 +2088,7 @@ function BeatStageApp() {
                 <button
                   type="button"
                   onClick={() => void loadCommunity()}
-                  className="h-10 px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+                  className="native-tap h-10 px-3.5 rounded-[12px] bg-white/[0.07] hover:bg-white/[0.12] text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loadingCommunity ? 'animate-spin' : ''}`} />
                   重新整理
@@ -1684,7 +2096,12 @@ function BeatStageApp() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('library')}
-                  className="h-10 px-4 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+                  style={{
+                    backgroundColor: activeSkinUi.accentPrimary,
+                    color: activeSkinUi.accentOnPrimary,
+                    borderRadius: activeSkinUi.radiusButton,
+                  }}
+                  className="native-tap h-10 px-4 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <PenTool className="w-3.5 h-3.5" />
                   選歌製作新譜面
@@ -1693,43 +2110,67 @@ function BeatStageApp() {
             </div>
 
             {communityError && (
-              <div className="bg-rose-500/10 border border-rose-500/20 rounded-xl p-4 text-xs text-rose-300">
+              <div className="bg-rose-500/10 border border-rose-500/20 rounded-2xl p-4 text-xs text-rose-300">
                 {communityError}
               </div>
             )}
 
             {loadingCommunity ? (
-              <div className="bg-[#111521] border border-white/10 rounded-2xl p-12 flex flex-col items-center justify-center gap-3 text-slate-400">
-                <Loader2 className="w-6 h-6 animate-spin text-teal-400" />
+              <div
+                style={{
+                  backgroundColor: activeSkinUi.surfaceBg,
+                  borderColor: activeSkinUi.borderColor,
+                  borderRadius: activeSkinUi.radiusCard,
+                }}
+                className="border p-12 flex flex-col items-center justify-center gap-3 text-slate-400"
+              >
+                <Loader2
+                  className="w-6 h-6 animate-spin"
+                  style={{ color: activeSkinUi.accentPrimary }}
+                />
                 <span className="text-sm">正在載入社群譜面...</span>
               </div>
             ) : communityCharts.length === 0 ? (
-              <div className="bg-[#111521] border border-white/10 rounded-2xl p-12 text-center space-y-3">
-                <Globe2 className="w-8 h-8 mx-auto text-teal-400" />
-                <div className="text-sm font-medium text-white">目前還沒有社群上傳譜面</div>
+              <div
+                style={{
+                  backgroundColor: activeSkinUi.surfaceBg,
+                  borderColor: activeSkinUi.borderColor,
+                  borderRadius: activeSkinUi.radiusCard,
+                }}
+                className="border p-12 text-center space-y-3"
+              >
+                <Globe2 className="w-8 h-8 mx-auto" style={{ color: activeSkinUi.accentPrimary }} />
+                <div className="text-sm font-semibold text-white">目前還沒有社群上傳譜面</div>
                 <p className="text-xs text-slate-400">
-                  到「SEKAI」或「osu!」曲庫選一首喜歡的歌，點選「製作自製譜面」就能成為第一位創作者！
+                  到「SEKAI」或「osu!」曲庫選一首喜歡的歌，點選「製譜」就能成為第一位創作者！
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                 {communityCharts.map((c) => {
                   const isLiked = likedIds.has(c.chartId);
                   const isOwn = user?.uid === c.authorId;
                   return (
                     <div
                       key={c.chartId}
-                      className="bg-[#111521] border border-white/10 rounded-2xl p-3.5 flex flex-col gap-3"
+                      style={{
+                        backgroundColor: activeSkinUi.surfaceBg,
+                        borderColor: activeSkinUi.borderColor,
+                        borderRadius: activeSkinUi.radiusCard,
+                      }}
+                      className="backdrop-blur-xl border p-3.5 flex flex-col gap-3"
                     >
                       <div className="flex items-center gap-3.5">
                         <CoverImage
                           src={c.coverUrl}
                           alt={c.title}
                           proxy={c.engine === 'sekai'}
-                          className="w-16 h-16 rounded-xl object-cover shrink-0"
+                          className="w-15 h-15 rounded-[14px] object-cover shrink-0"
                         />
                         <div className="min-w-0 flex-1">
-                          <h3 className="font-semibold text-sm text-white truncate">{c.title}</h3>
+                          <h3 className="font-display font-bold text-sm text-white truncate">
+                            {c.title}
+                          </h3>
                           <p className="text-xs text-slate-400 truncate mt-0.5">{c.artist}</p>
                           <div className="text-xs text-teal-300 font-mono-num mt-1 truncate">
                             {c.engine === 'sekai' ? 'SEKAI' : 'osu!'} · {c.difficultyLabel} Lv.
@@ -1741,14 +2182,14 @@ function BeatStageApp() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 pt-1 border-t border-white/5">
+                      <div className="flex items-center gap-2 pt-2 border-t border-white/[0.06]">
                         <button
                           type="button"
                           disabled={launching}
                           onClick={() => void playCommunityChart(c)}
-                          className={`flex-1 h-10 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors ${
+                          className={`native-tap flex-1 h-10 rounded-[12px] font-bold text-xs flex items-center justify-center gap-1.5 ${
                             c.engine === 'sekai'
-                              ? 'bg-teal-500 hover:bg-teal-400 text-slate-950'
+                              ? 'bg-teal-400 hover:bg-teal-300 text-slate-950'
                               : 'bg-pink-500 hover:bg-pink-400 text-white'
                           }`}
                         >
@@ -1758,10 +2199,10 @@ function BeatStageApp() {
                         <button
                           type="button"
                           onClick={() => void handleToggleLike(c)}
-                          className={`min-h-[40px] px-3 rounded-xl border text-xs font-mono-num flex items-center gap-1.5 transition-colors ${
+                          className={`native-tap min-h-[40px] px-3 rounded-[12px] border text-xs font-mono-num flex items-center gap-1.5 ${
                             isLiked
                               ? 'bg-rose-500/20 border-rose-400/50 text-rose-300'
-                              : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                              : 'bg-white/[0.05] border-white/[0.08] text-slate-300 hover:bg-white/10'
                           }`}
                         >
                           <Heart className={`w-3.5 h-3.5 ${isLiked ? 'fill-current' : ''}`} />
@@ -1771,7 +2212,7 @@ function BeatStageApp() {
                           <button
                             type="button"
                             onClick={() => void handleDeleteOwnChart(c.chartId)}
-                            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-white/5 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 transition-colors"
+                            className="native-tap min-h-[40px] min-w-[40px] flex items-center justify-center rounded-[12px] bg-white/[0.05] hover:bg-rose-500/20 text-slate-400 hover:text-rose-300"
                             aria-label="刪除譜面"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -1788,9 +2229,11 @@ function BeatStageApp() {
 
         {/* === HISTORY TAB === */}
         {activeTab === 'history' && (
-          <section className="max-w-3xl mx-auto space-y-4">
+          <section className="flex-1 min-h-0 overflow-y-auto overscroll-contain max-w-3xl w-full mx-auto space-y-4 pr-0.5 pb-4">
             <div className="flex items-center justify-between">
-              <h1 className="font-display text-2xl font-bold text-white">遊玩成績紀錄</h1>
+              <h1 className="font-display text-xl sm:text-2xl font-black tracking-tight text-white">
+                遊玩成績紀錄
+              </h1>
               {history.length > 0 && (
                 <button
                   type="button"
@@ -1805,22 +2248,38 @@ function BeatStageApp() {
               )}
             </div>
             {history.length === 0 ? (
-              <div className="bg-[#111521] border border-white/10 rounded-2xl p-10 text-center text-slate-400">
+              <div
+                style={{
+                  backgroundColor: activeSkinUi.surfaceBg,
+                  borderColor: activeSkinUi.borderColor,
+                  borderRadius: activeSkinUi.radiusCard,
+                }}
+                className="border p-10 text-center text-slate-400"
+              >
                 <Trophy className="w-8 h-8 mx-auto mb-3 text-slate-500" />
                 <p className="text-sm">尚未有遊玩紀錄，挑選一首曲目開始吧</p>
               </div>
             ) : (
-              <div className="divide-y divide-white/10 bg-[#111521] border border-white/10 rounded-2xl overflow-hidden">
+              <div
+                style={{
+                  backgroundColor: activeSkinUi.surfaceBg,
+                  borderColor: activeSkinUi.borderColor,
+                  borderRadius: activeSkinUi.radiusCard,
+                }}
+                className="divide-y divide-white/[0.06] backdrop-blur-xl border overflow-hidden"
+              >
                 {history.map((item) => (
-                  <div key={item.id} className="p-4 flex items-center gap-4">
+                  <div key={item.id} className="p-3.5 sm:p-4 flex items-center gap-3.5">
                     <CoverImage
                       src={item.coverUrl}
                       alt={item.title}
                       proxy={item.engine === 'sekai'}
-                      className="w-12 h-12 rounded-xl object-cover shrink-0"
+                      className="w-12 h-12 rounded-[12px] object-cover shrink-0"
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="font-semibold text-white truncate">{item.title}</div>
+                      <div className="font-display font-bold text-sm text-white truncate">
+                        {item.title}
+                      </div>
                       <div className="text-xs text-slate-400 truncate">
                         {item.engine === 'sekai' ? 'SEKAI' : 'osu!'} · {item.difficulty} ·{' '}
                         {new Date(item.playedAt).toLocaleDateString()}
@@ -1843,11 +2302,13 @@ function BeatStageApp() {
 
         {/* === SKINS, HIT EFFECTS & SETTINGS TAB === */}
         {activeTab === 'settings' && (
-          <section className="max-w-3xl mx-auto space-y-5">
+          <section className="flex-1 min-h-0 overflow-y-auto overscroll-contain max-w-3xl w-full mx-auto space-y-5 pr-0.5 pb-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h1 className="font-display text-2xl font-bold text-white">皮膚商店、工坊與設定</h1>
+              <h1 className="font-display text-xl sm:text-2xl font-black tracking-tight text-white">
+                皮膚商店、工坊與設定
+              </h1>
               <div className="flex items-center gap-2">
-                <div className="h-10 px-3.5 rounded-xl bg-amber-500/15 border border-amber-400/30 flex items-center gap-2">
+                <div className="h-10 px-3.5 rounded-[12px] bg-amber-500/15 border border-amber-400/25 flex items-center gap-2">
                   <Coins className="w-4 h-4 text-amber-400" />
                   <span className="font-mono-num text-sm font-bold text-amber-300">
                     {wallet.coins} 金幣
@@ -1859,7 +2320,12 @@ function BeatStageApp() {
                     setEditingSkin(null);
                     setWorkshopOpen(true);
                   }}
-                  className="h-10 px-4 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  style={{
+                    backgroundColor: activeSkinUi.accentPrimary,
+                    color: activeSkinUi.accentOnPrimary,
+                    borderRadius: activeSkinUi.radiusButton,
+                  }}
+                  className="native-tap h-10 px-4 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <Palette className="w-4 h-4" />
                   開啟皮膚工坊
@@ -1869,7 +2335,7 @@ function BeatStageApp() {
 
             {skinShopNotice && (
               <div
-                className={`rounded-xl px-4 py-2.5 text-xs flex items-center justify-between ${
+                className={`rounded-[14px] px-4 py-2.5 text-xs flex items-center justify-between ${
                   skinShopNotice.type === 'ok'
                     ? 'bg-teal-500/15 border border-teal-400/30 text-teal-200'
                     : 'bg-rose-500/15 border border-rose-400/30 text-rose-200'
@@ -1887,10 +2353,17 @@ function BeatStageApp() {
             )}
 
             {/* Theme Skin Shop */}
-            <div className="bg-[#111521] border border-white/10 rounded-2xl p-5 space-y-4">
+            <div
+              style={{
+                backgroundColor: activeSkinUi.surfaceBg,
+                borderColor: activeSkinUi.borderColor,
+                borderRadius: activeSkinUi.radiusCard,
+              }}
+              className="backdrop-blur-xl border p-4 sm:p-5 space-y-4"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="text-sm font-semibold text-white flex items-center gap-1.5">
+                  <div className="text-sm font-bold text-white flex items-center gap-1.5">
                     <ShoppingBag className="w-4 h-4 text-amber-400" />
                     主題皮膚商店 & 玩家工坊市集
                   </div>
@@ -1898,7 +2371,7 @@ function BeatStageApp() {
                     打完任意曲目即可賺取金幣購買主題皮膚，也能在皮膚工坊親手繪製或匯入圖片上架！
                   </p>
                 </div>
-                <div className="flex items-center gap-1 p-1 bg-white/[0.04] border border-white/10 rounded-xl">
+                <div className="flex items-center gap-1 p-0.5 bg-white/[0.06] rounded-[11px]">
                   {(
                     [
                       ['all', '全部造型'],
@@ -1910,9 +2383,9 @@ function BeatStageApp() {
                       key={id}
                       type="button"
                       onClick={() => setSkinFilter(id)}
-                      className={`h-8 px-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                      className={`h-8 px-2.5 rounded-[9px] text-xs font-semibold whitespace-nowrap transition-colors ${
                         skinFilter === id
-                          ? 'bg-white/15 text-white'
+                          ? 'bg-white/[0.15] text-white shadow-xs'
                           : 'text-slate-400 hover:text-white'
                       }`}
                     >
@@ -1935,15 +2408,15 @@ function BeatStageApp() {
                       return (
                         <div
                           key={sk.id}
-                          className={`p-3.5 rounded-xl border transition-colors flex flex-col justify-between gap-3 ${
+                          className={`p-3.5 rounded-[16px] border transition-colors flex flex-col justify-between gap-3 ${
                             selected
-                              ? 'bg-teal-500/15 border-teal-400 text-white'
-                              : 'bg-white/[0.03] border-white/10 text-slate-300'
+                              ? 'bg-teal-500/15 border-teal-400/70 text-white'
+                              : 'bg-white/[0.03] border-white/[0.07] text-slate-300'
                           }`}
                         >
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-sm font-semibold flex items-center gap-1.5">
+                              <span className="text-sm font-bold flex items-center gap-1.5">
                                 {sk.themeStyle === 'christmas' && (
                                   <Snowflake className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                                 )}
@@ -1976,7 +2449,7 @@ function BeatStageApp() {
                             </div>
                           </div>
 
-                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/5">
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
                             <span className="text-xs font-mono-num text-amber-300">
                               {sk.price === 0
                                 ? '免費初始皮膚'
@@ -1987,9 +2460,9 @@ function BeatStageApp() {
                             <button
                               type="button"
                               onClick={() => handleBuyOrEquipSkin(sk, false)}
-                              className={`h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                              className={`native-tap h-9 px-3 rounded-[10px] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap ${
                                 selected
-                                  ? 'bg-teal-500 text-slate-950'
+                                  ? 'bg-teal-400 text-slate-950'
                                   : owned
                                     ? 'bg-white/10 hover:bg-white/20 text-white'
                                     : wallet.coins >= sk.price
@@ -2020,7 +2493,7 @@ function BeatStageApp() {
               )}
 
               {/* Player Created & Community Skin Shop */}
-              <div className="pt-3 border-t border-white/10 space-y-2.5">
+              <div className="pt-3 border-t border-white/[0.07] space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-semibold text-slate-400">
                     玩家自繪工坊 / 社群皮膚商店
@@ -2028,7 +2501,7 @@ function BeatStageApp() {
                   <button
                     type="button"
                     onClick={() => void loadCommunitySkins()}
-                    className="h-8 px-2.5 rounded-lg bg-white/5 hover:bg-white/10 text-[11px] text-slate-300 flex items-center gap-1 whitespace-nowrap"
+                    className="native-tap h-8 px-2.5 rounded-[10px] bg-white/[0.06] hover:bg-white/10 text-[11px] text-slate-300 flex items-center gap-1 whitespace-nowrap"
                   >
                     <RefreshCw
                       className={`w-3 h-3 ${loadingCommunitySkins ? 'animate-spin' : ''}`}
@@ -2053,7 +2526,7 @@ function BeatStageApp() {
 
                   if (list.length === 0) {
                     return (
-                      <div className="rounded-xl bg-white/[0.02] border border-dashed border-white/10 p-6 text-center space-y-2">
+                      <div className="rounded-[16px] bg-white/[0.02] border border-dashed border-white/10 p-6 text-center space-y-2">
                         <div className="text-xs text-slate-400">
                           目前尚未建立或載入玩家自製皮膚
                         </div>
@@ -2063,7 +2536,7 @@ function BeatStageApp() {
                             setEditingSkin(null);
                             setWorkshopOpen(true);
                           }}
-                          className="h-9 px-3.5 rounded-lg bg-teal-500/20 border border-teal-400/40 text-teal-200 text-xs font-semibold hover:bg-teal-500/30"
+                          className="native-tap h-9 px-3.5 rounded-[10px] bg-teal-500/20 border border-teal-400/40 text-teal-200 text-xs font-semibold hover:bg-teal-500/30"
                         >
                           立即前往皮膚工坊手繪一套！
                         </button>
@@ -2081,16 +2554,16 @@ function BeatStageApp() {
                         return (
                           <div
                             key={skin.id}
-                            className={`p-3.5 rounded-xl border transition-colors flex flex-col justify-between gap-2.5 ${
+                            className={`p-3.5 rounded-[16px] border transition-colors flex flex-col justify-between gap-2.5 ${
                               selected
-                                ? 'bg-teal-500/15 border-teal-400 text-white'
-                                : 'bg-white/[0.03] border-white/10 text-slate-300'
+                                ? 'bg-teal-500/15 border-teal-400/70 text-white'
+                                : 'bg-white/[0.03] border-white/[0.07] text-slate-300'
                             }`}
                           >
                             <div className="space-y-2">
                               <div className="flex items-start justify-between gap-2">
                                 <div className="min-w-0">
-                                  <div className="text-sm font-semibold truncate">{skin.name}</div>
+                                  <div className="text-sm font-bold truncate">{skin.name}</div>
                                   <div className="text-[11px] text-slate-400 truncate">
                                     作者 {skin.authorName || '匿名創作者'} ·{' '}
                                     {skin.bgMode === 'custom' ? '自訂背景' : '跟隨歌曲封面'}
@@ -2105,7 +2578,7 @@ function BeatStageApp() {
                               </div>
 
                               {/* Miniature custom asset strip */}
-                              <div className="flex items-center gap-1.5 bg-[#090B10]/70 rounded-lg p-1.5 border border-white/5">
+                              <div className="flex items-center gap-1.5 bg-[#07080C]/70 rounded-[10px] p-1.5 border border-white/[0.05]">
                                 {(['tap', 'critical', 'flick', 'slide'] as const).map((partKey) => {
                                   const src = skin.assets[partKey];
                                   return src ? (
@@ -2147,13 +2620,13 @@ function BeatStageApp() {
                               )}
                             </div>
 
-                            <div className="flex items-center gap-1.5 pt-2 border-t border-white/5">
+                            <div className="flex items-center gap-1.5 pt-2 border-t border-white/[0.06]">
                               <button
                                 type="button"
                                 onClick={() => handleBuyOrEquipSkin(skin, isCommunity)}
-                                className={`flex-1 h-9 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                                className={`native-tap flex-1 h-9 px-3 rounded-[10px] text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap ${
                                   selected
-                                    ? 'bg-teal-500 text-slate-950'
+                                    ? 'bg-teal-400 text-slate-950'
                                     : owned
                                       ? 'bg-white/10 hover:bg-white/20 text-white'
                                       : wallet.coins >= skin.price
@@ -2183,7 +2656,7 @@ function BeatStageApp() {
                                       setEditingSkin(skin);
                                       setWorkshopOpen(true);
                                     }}
-                                    className="h-9 w-9 rounded-lg bg-white/5 hover:bg-white/15 flex items-center justify-center text-slate-300"
+                                    className="native-tap h-9 w-9 rounded-[10px] bg-white/[0.06] hover:bg-white/15 flex items-center justify-center text-slate-300"
                                     title="編輯自製皮膚"
                                   >
                                     <Edit3 className="w-3.5 h-3.5" />
@@ -2191,7 +2664,7 @@ function BeatStageApp() {
                                   <button
                                     type="button"
                                     onClick={() => void handleDeleteSkin(skin, isCommunity)}
-                                    className="h-9 w-9 rounded-lg bg-white/5 hover:bg-rose-500/20 flex items-center justify-center text-slate-400 hover:text-rose-300"
+                                    className="native-tap h-9 w-9 rounded-[10px] bg-white/[0.06] hover:bg-rose-500/20 flex items-center justify-center text-slate-400 hover:text-rose-300"
                                     title="刪除皮膚"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
@@ -2209,8 +2682,15 @@ function BeatStageApp() {
             </div>
 
             {/* Hit Effects */}
-            <div className="bg-[#111521] border border-white/10 rounded-2xl p-5 space-y-3">
-              <div className="text-sm font-semibold text-white">打擊粒子特效 (Hit Effect)</div>
+            <div
+              style={{
+                backgroundColor: activeSkinUi.surfaceBg,
+                borderColor: activeSkinUi.borderColor,
+                borderRadius: activeSkinUi.radiusCard,
+              }}
+              className="backdrop-blur-xl border p-4 sm:p-5 space-y-3"
+            >
+              <div className="text-sm font-bold text-white">打擊粒子特效 (Hit Effect)</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {HIT_EFFECTS.map((ef) => {
                   const selected = mods.hitEffectId === ef.id;
@@ -2219,13 +2699,21 @@ function BeatStageApp() {
                       key={ef.id}
                       type="button"
                       onClick={() => setMods((m) => ({ ...m, hitEffectId: ef.id }))}
-                      className={`text-left p-3.5 rounded-xl border transition-colors ${
+                      style={
                         selected
-                          ? 'bg-pink-500/15 border-pink-400 text-white'
-                          : 'bg-white/[0.03] border-white/10 text-slate-300 hover:bg-white/[0.06]'
+                          ? {
+                              backgroundColor: `${activeSkinUi.accentSecondary}24`,
+                              borderColor: activeSkinUi.accentSecondary,
+                            }
+                          : undefined
+                      }
+                      className={`native-tap text-left p-3.5 rounded-[14px] border ${
+                        selected
+                          ? 'text-white'
+                          : 'bg-white/[0.03] border-white/[0.07] text-slate-300 hover:bg-white/[0.06]'
                       }`}
                     >
-                      <div className="text-sm font-semibold">{ef.name}</div>
+                      <div className="text-sm font-bold">{ef.name}</div>
                       <div className="text-xs text-slate-400 mt-0.5">{ef.description}</div>
                     </button>
                   );
@@ -2234,9 +2722,16 @@ function BeatStageApp() {
             </div>
 
             {/* Sound Packs */}
-            <div className="bg-[#111521] border border-white/10 rounded-2xl p-5 space-y-3">
-              <div className="text-sm font-semibold text-white">打擊音效組 (Hitsound Pack)</div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div
+              style={{
+                backgroundColor: activeSkinUi.surfaceBg,
+                borderColor: activeSkinUi.borderColor,
+                borderRadius: activeSkinUi.radiusCard,
+              }}
+              className="backdrop-blur-xl border p-4 sm:p-5 space-y-3"
+            >
+              <div className="text-sm font-bold text-white">打擊音效組 (Hitsound Pack)</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {SOUND_PACKS.map((sp) => {
                   const selected = mods.soundPack === sp.id;
                   return (
@@ -2248,13 +2743,13 @@ function BeatStageApp() {
                         rhythmAudio.playSekaiTap(false);
                         setMods((m) => ({ ...m, soundPack: sp.id }));
                       }}
-                      className={`text-left p-3 rounded-xl border transition-colors ${
+                      className={`native-tap text-left p-3 rounded-[14px] border ${
                         selected
-                          ? 'bg-white/15 border-white/50 text-white'
-                          : 'bg-white/[0.03] border-white/10 text-slate-300 hover:bg-white/[0.06]'
+                          ? 'bg-white/15 border-white/40 text-white'
+                          : 'bg-white/[0.03] border-white/[0.07] text-slate-300 hover:bg-white/[0.06]'
                       }`}
                     >
-                      <div className="text-sm font-semibold">{sp.name}</div>
+                      <div className="text-sm font-bold">{sp.name}</div>
                       <div className="text-xs text-slate-400 mt-0.5">{sp.description}</div>
                     </button>
                   );
@@ -2263,7 +2758,14 @@ function BeatStageApp() {
             </div>
 
             {/* Gameplay Toggles & Sliders */}
-            <div className="bg-[#111521] border border-white/10 rounded-2xl p-5 space-y-4">
+            <div
+              style={{
+                backgroundColor: activeSkinUi.surfaceBg,
+                borderColor: activeSkinUi.borderColor,
+                borderRadius: activeSkinUi.radiusCard,
+              }}
+              className="backdrop-blur-xl border p-4 sm:p-5 space-y-4"
+            >
               <SettingToggle
                 label="自動演示 (Autoplay)"
                 desc="系統自動精準打擊所有音符，適合欣賞譜面或試聽"
@@ -2283,7 +2785,7 @@ function BeatStageApp() {
                 onChange={(v) => setMods((m) => ({ ...m, mirror: v }))}
               />
 
-              <div className="pt-2 border-t border-white/10 space-y-3">
+              <div className="pt-2 border-t border-white/[0.07] space-y-3">
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-slate-200 font-medium">歌曲速度倍率</span>
                   <span className="font-mono-num text-slate-400">{mods.speedMultiplier}x</span>
@@ -2294,10 +2796,18 @@ function BeatStageApp() {
                       key={spd}
                       type="button"
                       onClick={() => setMods((m) => ({ ...m, speedMultiplier: spd }))}
-                      className={`h-11 rounded-xl text-xs font-mono-num font-semibold transition-colors ${
+                      style={
                         mods.speedMultiplier === spd
-                          ? accentBtn
-                          : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                          ? {
+                              backgroundColor: activeSkinUi.accentPrimary,
+                              color: activeSkinUi.accentOnPrimary,
+                            }
+                          : undefined
+                      }
+                      className={`native-tap h-11 rounded-[12px] text-xs font-mono-num font-bold ${
+                        mods.speedMultiplier === spd
+                          ? ''
+                          : 'bg-white/[0.06] text-slate-300 hover:bg-white/10'
                       }`}
                     >
                       {spd}x
@@ -2306,7 +2816,7 @@ function BeatStageApp() {
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-white/10 space-y-2">
+              <div className="pt-2 border-t border-white/[0.07] space-y-2">
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-slate-200 font-medium">SEKAI 下落流速</span>
                   <span className="font-mono-num text-teal-400">
@@ -2326,7 +2836,7 @@ function BeatStageApp() {
                 />
               </div>
 
-              <div className="pt-2 border-t border-white/10 space-y-2">
+              <div className="pt-2 border-t border-white/[0.07] space-y-2">
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-slate-200 font-medium">音訊延遲校正 (Offset)</span>
                   <span className="font-mono-num text-slate-300">
@@ -2346,7 +2856,7 @@ function BeatStageApp() {
                 />
               </div>
 
-              <div className="pt-2 border-t border-white/10 space-y-2">
+              <div className="pt-2 border-t border-white/[0.07] space-y-2">
                 <div className="flex items-center justify-between text-sm">
                   <span className="text-slate-200 font-medium">背景暗化程度</span>
                   <span className="font-mono-num text-slate-300">
@@ -2364,7 +2874,7 @@ function BeatStageApp() {
                 />
               </div>
 
-              <div className="pt-3 border-t border-white/10 space-y-2">
+              <div className="pt-3 border-t border-white/[0.07] space-y-2">
                 <div className="text-sm font-medium text-white">代理後端網址</div>
                 <p className="text-xs text-slate-400">
                   靜態網頁環境（如 GitHub Pages）預設連線至 {DEFAULT_BACKEND_URL}；如需改用自架伺服器可在此修改並儲存。
@@ -2375,7 +2885,7 @@ function BeatStageApp() {
                     value={apiInputDraft}
                     onChange={(e) => setApiInputDraft(e.target.value)}
                     placeholder={DEFAULT_BACKEND_URL}
-                    className="flex-1 h-10 px-3 rounded-xl bg-[#090B10] border border-white/10 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-teal-400/50"
+                    className="flex-1 h-10 px-3 rounded-[12px] bg-[#07080C] border border-white/10 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-teal-400/50"
                   />
                   <button
                     type="button"
@@ -2390,7 +2900,7 @@ function BeatStageApp() {
                       setCustomApiBase(cleaned);
                       setIsStaticHost(IS_KNOWN_STATIC_HOST && !cleaned && !ENV_API_BASE);
                     }}
-                    className="h-10 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white whitespace-nowrap"
+                    className="native-tap h-10 px-4 rounded-[12px] bg-white/10 hover:bg-white/20 text-xs font-semibold text-white whitespace-nowrap"
                   >
                     儲存
                   </button>
@@ -2406,7 +2916,7 @@ function BeatStageApp() {
                       setCustomApiBase('');
                       setIsStaticHost(IS_KNOWN_STATIC_HOST && !ENV_API_BASE);
                     }}
-                    className="h-10 px-3 rounded-xl bg-white/5 hover:bg-white/15 text-xs font-medium text-slate-300 whitespace-nowrap"
+                    className="native-tap h-10 px-3 rounded-[12px] bg-white/[0.06] hover:bg-white/15 text-xs font-medium text-slate-300 whitespace-nowrap"
                   >
                     重設
                   </button>
@@ -2418,92 +2928,233 @@ function BeatStageApp() {
 
         {/* === INTERNET LIBRARY TAB === */}
         {activeTab === 'library' && (
-          <div className="grid grid-cols-1 wide:grid-cols-[minmax(260px,44%)_1fr] lg:grid-cols-[440px_1fr] gap-4 lg:gap-6 items-start">
-            {/* Left Column: Search & Song List */}
-            <section className="space-y-3 lg:space-y-4">
-              {/* Mobile Portrait Engine Switcher */}
-              <div className="grid grid-cols-2 gap-1 p-1 bg-[#111521] border border-white/10 rounded-xl wide:hidden">
+          <div className="flex-1 min-h-0 grid grid-cols-1 wide:grid-cols-[minmax(300px,47%)_1fr] lg:grid-cols-[460px_1fr] gap-2 sm:gap-4 lg:gap-6">
+            {/* Left / Portrait Main Column: Native Controls + Edge-to-Edge CD Arc + Bottom Deck */}
+            <section className="flex flex-col min-h-0 gap-2 compact-landscape:gap-1.5">
+              {/* Mobile Portrait Segmented Engine Switcher */}
+              <div
+                className="grid grid-cols-2 gap-0.5 p-0.5 border wide:hidden shrink-0"
+                style={{
+                  backgroundColor: activeSkinUi.surfaceBg,
+                  borderColor: activeSkinUi.borderColor,
+                  borderRadius: activeSkinUi.radiusButton,
+                }}
+              >
                 <button
                   type="button"
                   onClick={() => setEngine('sekai')}
-                  className={`h-11 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
+                  style={
                     engine === 'sekai'
-                      ? 'bg-teal-500 text-slate-950'
-                      : 'text-slate-400 hover:text-white'
+                      ? {
+                          backgroundColor: activeSkinUi.accentPrimary,
+                          color: activeSkinUi.accentOnPrimary,
+                          borderRadius: `calc(${activeSkinUi.radiusButton} - 2px)`,
+                        }
+                      : { borderRadius: `calc(${activeSkinUi.radiusButton} - 2px)` }
+                  }
+                  className={`h-8 text-xs font-bold transition-all whitespace-nowrap ${
+                    engine === 'sekai' ? 'shadow-sm' : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  世界企劃 (Sonolus)
+                  世界企劃 SEKAI
                 </button>
                 <button
                   type="button"
                   onClick={() => setEngine('osu')}
-                  className={`h-11 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap ${
+                  style={
                     engine === 'osu'
-                      ? 'bg-pink-500 text-white'
-                      : 'text-slate-400 hover:text-white'
+                      ? {
+                          backgroundColor: activeSkinUi.accentSecondary,
+                          color: '#FFFFFF',
+                          borderRadius: `calc(${activeSkinUi.radiusButton} - 2px)`,
+                        }
+                      : { borderRadius: `calc(${activeSkinUi.radiusButton} - 2px)` }
+                  }
+                  className={`h-8 text-xs font-bold transition-all whitespace-nowrap ${
+                    engine === 'osu' ? 'shadow-sm' : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  osu! 譜面庫
+                  osu! 曲庫
                 </button>
               </div>
 
-              <form onSubmit={handleSearchSubmit} className="flex gap-2">
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              {/* Native Frosted Smart Search + Compact Focus Popover (0px layout impact when closed) */}
+              <form onSubmit={handleSearchSubmit} className="relative z-40 shrink-0">
+                <div className="relative flex items-center">
+                  {loadingList && query.trim() ? (
+                    <Loader2
+                      className="w-4 h-4 animate-spin absolute left-3.5 pointer-events-none"
+                      style={{ color: activeSkinUi.accentPrimary }}
+                    />
+                  ) : (
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none" />
+                  )}
                   <input
                     type="search"
+                    enterKeyHint="search"
                     value={query}
+                    onFocus={() => setSearchFocused(true)}
+                    onBlur={() => {
+                      window.setTimeout(() => setSearchFocused(false), 160);
+                    }}
                     onChange={(e) => setQuery(e.target.value)}
                     placeholder={
                       engine === 'osu'
-                        ? '搜尋全網 osu! 歌曲、繪師或譜師...'
-                        : '搜尋世界企劃 SEKAI / Vocaloid 歌曲...'
+                        ? '搜尋 osu! 歌名、歌手或譜師...'
+                        : '搜尋世界企劃歌名 / 羅馬拼音 / 角色名...'
                     }
-                    className="w-full h-11 pl-10 pr-9 rounded-xl bg-[#111521] border border-white/10 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-white/30"
+                    style={{
+                      backgroundColor: activeSkinUi.surfaceBg,
+                      borderColor: searchFocused ? activeSkinUi.accentPrimary : activeSkinUi.borderColor,
+                      borderRadius: activeSkinUi.radiusButton,
+                    }}
+                    className="w-full h-10 compact-landscape:h-9 pl-9 pr-16 border text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none transition-colors"
                   />
                   {query && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setQuery('');
-                        setLibraryPage(0);
-                        if (engine === 'osu') {
-                          void fetchOsuLibrary('', osuStatus, 0);
-                        } else {
-                          void fetchSonolusLibrary('', sonolusServer, 0);
-                        }
-                      }}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => runImmediateSearch('')}
                       aria-label="清除搜尋"
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
+                      className="absolute right-10 w-7 h-7 flex items-center justify-center rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
                   )}
+                  <button
+                    type="submit"
+                    aria-label="搜尋"
+                    style={{
+                      backgroundColor:
+                        engine === 'sekai'
+                          ? activeSkinUi.accentPrimary
+                          : activeSkinUi.accentSecondary,
+                      color: engine === 'sekai' ? activeSkinUi.accentOnPrimary : '#FFFFFF',
+                      borderRadius: `calc(${activeSkinUi.radiusButton} - 3px)`,
+                    }}
+                    className="native-tap absolute right-1.5 h-7 compact-landscape:h-6.5 px-2.5 text-[11px] font-bold whitespace-nowrap"
+                  >
+                    搜尋
+                  </button>
                 </div>
-                <button
-                  type="submit"
-                  className={`h-11 px-4 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap shrink-0 ${accentBtn}`}
-                >
-                  搜尋
-                </button>
+
+                {searchFocused && (
+                  <div
+                    onMouseDown={(e) => e.preventDefault()}
+                    style={{
+                      backgroundColor: activeSkinUi.surfaceElevated,
+                      borderColor: activeSkinUi.borderColor,
+                      borderRadius: activeSkinUi.radiusCard,
+                    }}
+                    className="absolute left-0 right-0 top-full mt-1.5 z-50 border backdrop-blur-2xl shadow-2xl p-3 space-y-2.5"
+                  >
+                    {engine === 'sekai' && sonolusServer === 'sekai' && (
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
+                        <span className="text-[11px] text-slate-400 flex items-center gap-1 shrink-0">
+                          <ArrowUpDown className="w-3 h-3" />
+                          排序
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {(
+                            [
+                              ['newest', '最新收錄'],
+                              ['level_desc', '難度高→低'],
+                              ['level_asc', '難度低→高'],
+                            ] as const
+                          ).map(([modeKey, label]) => (
+                            <button
+                              key={modeKey}
+                              type="button"
+                              onClick={() => setSekaiSort(modeKey)}
+                              style={
+                                sekaiSort === modeKey
+                                  ? {
+                                      backgroundColor: activeSkinUi.accentPrimary,
+                                      color: activeSkinUi.accentOnPrimary,
+                                    }
+                                  : undefined
+                              }
+                              className={`h-6 px-2 rounded-md text-[10px] font-bold transition-colors ${
+                                sekaiSort === modeKey
+                                  ? ''
+                                  : 'bg-white/[0.06] text-slate-300 hover:bg-white/15'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {recentQueries.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-semibold text-slate-400 flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          最近搜尋
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {recentQueries.map((rq) => (
+                            <button
+                              key={rq}
+                              type="button"
+                              onClick={() => runImmediateSearch(rq)}
+                              className="h-7 px-2.5 rounded-lg bg-white/[0.07] hover:bg-white/15 text-[11px] text-slate-100 transition-colors"
+                            >
+                              {rq}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-semibold text-slate-400">
+                        {engine === 'sekai' ? '角色 / 熱門推薦搜尋' : 'osu! 熱門推薦'}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {quickSearchPresets.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => runImmediateSearch(preset)}
+                            style={{
+                              borderColor: `${activeSkinUi.accentPrimary}44`,
+                            }}
+                            className="h-7 px-2.5 rounded-lg bg-white/[0.05] hover:bg-white/15 border text-[11px] text-slate-200 transition-colors"
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </form>
 
               {engine === 'osu' ? (
-                <div className="flex items-center gap-1 p-1 bg-[#111521] border border-white/10 rounded-xl">
+                <div
+                  className="flex items-center gap-0.5 p-0.5 border shrink-0"
+                  style={{
+                    backgroundColor: activeSkinUi.surfaceBg,
+                    borderColor: activeSkinUi.borderColor,
+                    borderRadius: activeSkinUi.radiusButton,
+                  }}
+                >
                   {(
                     [
-                      ['ranked', 'Ranked 正式譜面'],
+                      ['ranked', 'Ranked 正式'],
                       ['loved', 'Loved 精選'],
-                      ['all', '全部網路譜面'],
+                      ['all', '全部譜面'],
                     ] as const
                   ).map(([val, label]) => (
                     <button
                       key={val}
                       type="button"
                       onClick={() => setOsuStatus(val)}
-                      className={`flex-1 h-9 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                      className={`flex-1 h-7 rounded-[9px] text-[11px] sm:text-xs font-semibold transition-all whitespace-nowrap ${
                         osuStatus === val
-                          ? 'bg-white/10 text-white'
+                          ? 'bg-white/[0.16] text-white shadow-xs'
                           : 'text-slate-400 hover:text-white'
                       }`}
                     >
@@ -2512,28 +3163,45 @@ function BeatStageApp() {
                   ))}
                 </div>
               ) : (
-                <div className="flex items-center gap-1 p-1 bg-[#111521] border border-white/10 rounded-xl">
+                <div
+                  className="flex items-center gap-0.5 p-0.5 border shrink-0"
+                  style={{
+                    backgroundColor: activeSkinUi.surfaceBg,
+                    borderColor: activeSkinUi.borderColor,
+                    borderRadius: activeSkinUi.radiusButton,
+                  }}
+                >
                   <button
                     type="button"
                     onClick={() => setSonolusServer('sekai')}
-                    className={`flex-1 h-9 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                    style={
                       sonolusServer === 'sekai'
-                        ? 'bg-white/10 text-teal-300'
+                        ? { color: activeSkinUi.accentPrimary }
+                        : undefined
+                    }
+                    className={`flex-1 h-7 rounded-[9px] text-[11px] sm:text-xs font-semibold transition-all whitespace-nowrap ${
+                      sonolusServer === 'sekai'
+                        ? 'bg-white/[0.15] shadow-xs'
                         : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    Sekai.best 官方譜面庫
+                    Sekai.best 官方譜面
                   </button>
                   <button
                     type="button"
                     onClick={() => setSonolusServer('untitled')}
-                    className={`flex-1 h-9 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                    style={
                       sonolusServer === 'untitled'
-                        ? 'bg-white/10 text-teal-300'
+                        ? { color: activeSkinUi.accentPrimary }
+                        : undefined
+                    }
+                    className={`flex-1 h-7 rounded-[9px] text-[11px] sm:text-xs font-semibold transition-all whitespace-nowrap ${
+                      sonolusServer === 'untitled'
+                        ? 'bg-white/[0.15] shadow-xs'
                         : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    Untitled 社群創作譜面
+                    Untitled 社群創作
                   </button>
                 </div>
               )}
@@ -2543,206 +3211,415 @@ function BeatStageApp() {
                 isStaticHost &&
                 !customApiBase &&
                 !ENV_API_BASE && (
-                  <div className="bg-amber-500/10 border border-amber-500/25 rounded-xl p-3 text-xs text-amber-200 leading-relaxed">
-                    GitHub Pages 為純靜態空間，Untitled CDN 擋跨網域請求；遊玩「Sekai.best 官方譜面庫」或「osu! 網路曲庫」可直接開打，或於「皮膚與設定」填入後端網址即可解鎖 Untitled。
+                  <div className="shrink-0 bg-amber-500/10 border border-amber-500/20 rounded-[12px] px-3 py-1.5 text-[11px] text-amber-200 leading-snug">
+                    靜態網頁模式預設建議使用「Sekai.best 官方譜面」或「osu!」，或於設定填入代理網址解鎖 Untitled。
                   </div>
                 )}
 
               {listError && (
-                <div className="bg-rose-500/10 border border-rose-500/20 rounded-xl p-4 text-xs text-rose-300">
+                <div className="shrink-0 bg-rose-500/10 border border-rose-500/20 rounded-[12px] px-3 py-2 text-xs text-rose-300">
                   {listError}
                 </div>
               )}
 
-              {loadingList ? (
-                <div className="bg-[#111521] border border-white/10 rounded-2xl p-12 flex flex-col items-center justify-center gap-3 text-slate-400">
-                  <Loader2 className="w-6 h-6 animate-spin" />
-                  <span className="text-sm">正在連線網路曲庫...</span>
-                </div>
-              ) : engine === 'osu' ? (
-                <div
-                  ref={songListRef}
-                  className="space-y-2.5 wide:max-h-[calc(100dvh-10.5rem)] wide:overflow-y-auto wide:pr-1 lg:max-h-[calc(100vh-295px)]"
-                >
-                  {osuItems.map((set) => {
-                    const active = selectedOsuSet?.id === set.id;
-                    const minStar = set.beatmaps[0]?.stars ?? 0;
-                    const maxStar = set.beatmaps[set.beatmaps.length - 1]?.stars ?? 0;
-                    return (
-                      <div
-                        key={set.id}
-                        onClick={() => void handleSelectOsuSet(set, true)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') void handleSelectOsuSet(set, true);
-                        }}
-                        className={`group rounded-2xl p-3 border transition-colors cursor-pointer flex items-center gap-3.5 ${
-                          active
-                            ? 'bg-pink-500/12 border-pink-400/50'
-                            : 'bg-[#111521] border-white/10 hover:border-white/25'
-                        }`}
-                      >
-                        <CoverImage
-                          src={set.coverUrl}
-                          alt={set.title}
-                          className="w-16 h-16 rounded-xl object-cover shrink-0"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <h3 className="font-semibold text-sm text-white truncate">
-                            {set.title}
-                          </h3>
-                          <p className="text-xs text-slate-400 truncate mt-0.5">{set.artist}</p>
-                          <div className="text-xs text-slate-400 font-mono-num mt-1 truncate">
-                            {Math.round(set.bpm)} BPM · ★{minStar.toFixed(1)}–{maxStar.toFixed(1)} ·{' '}
-                            {set.beatmaps.length} 難度
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            togglePreview(set.previewUrl);
-                          }}
-                          className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-white/5 hover:bg-white/15 text-slate-200 shrink-0"
-                          aria-label="試聽歌曲"
-                        >
-                          {previewingUrl === set.previewUrl ? (
-                            <Square className="w-4 h-4 fill-current text-pink-400" />
-                          ) : (
-                            <Volume2 className="w-4 h-4" />
-                          )}
-                        </button>
-                      </div>
-                    );
-                  })}
-                  {osuItems.length === 0 && !listError && (
-                    <div className="text-center py-12 text-sm text-slate-400">
-                      找不到符合條件的 osu! 譜面
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div
-                  ref={songListRef}
-                  className="space-y-2.5 wide:max-h-[calc(100dvh-10.5rem)] wide:overflow-y-auto wide:pr-1 lg:max-h-[calc(100vh-295px)]"
-                >
-                  {sonolusGroups.map((group) => {
-                    const active = selectedSonolusGroup?.groupKey === group.groupKey;
-                    const minLv = Math.min(...group.levels.map((l) => l.rating || 0));
-                    const maxLv = Math.max(...group.levels.map((l) => l.rating || 0));
-                    return (
-                      <div
-                        key={group.groupKey}
-                        onClick={() => handleSelectSonolusGroup(group)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') handleSelectSonolusGroup(group);
-                        }}
-                        className={`group rounded-2xl p-3 border transition-colors cursor-pointer flex items-center gap-3.5 ${
-                          active
-                            ? 'bg-teal-500/12 border-teal-400/50'
-                            : 'bg-[#111521] border-white/10 hover:border-white/25'
-                        }`}
-                      >
-                        <CoverImage
-                          src={group.coverUrl}
-                          alt={group.title}
-                          proxy={(!isStaticHost || Boolean(customApiBase || ENV_API_BASE)) && !group.coverUrl.includes('storage.sekai.best')}
-                          className="w-16 h-16 rounded-xl object-cover shrink-0"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <h3 className="font-semibold text-sm text-white truncate">
-                            {group.title}
-                          </h3>
-                          <p className="text-xs text-slate-400 truncate mt-0.5">{group.artists}</p>
-                          <div className="text-xs text-teal-300/90 font-mono-num mt-1 truncate">
-                            {group.levels.length > 1
-                              ? `Lv.${minLv}–${maxLv} · ${group.levels.length} 難度 (${group.levels
-                                  .map((l) => l.difficultyTag.slice(0, 3))
-                                  .join('/')})`
-                              : `${group.levels[0].difficultyTag} · Lv.${group.levels[0].rating} · ${group.author || 'Sonolus'}`}
-                          </div>
-                        </div>
-                        {group.bgmUrl ? (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              togglePreview(group.bgmUrl);
-                            }}
-                            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-white/5 hover:bg-white/15 text-slate-200 shrink-0"
-                            aria-label="試聽歌曲"
-                          >
-                            {previewingUrl === group.bgmUrl ? (
-                              <Square className="w-4 h-4 fill-current text-teal-400" />
-                            ) : (
-                              <Volume2 className="w-4 h-4" />
-                            )}
-                          </button>
-                        ) : (
-                          <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
-                        )}
-                      </div>
-                    );
-                  })}
-                  {sonolusGroups.length === 0 && !listError && (
-                    <div className="text-center py-12 text-sm text-slate-400">
-                      找不到符合條件的世界企劃譜面
-                    </div>
-                  )}
-                </div>
-              )}
+              {/* Fixed Large Rotating CD + Curved Parallel Song Cards (Infinite Scroll) */}
+              <HalfCdCarousel
+                items={cdItems}
+                activeIndex={activeCdIndex}
+                onSelectIndex={handleCdSelectIndex}
+                accent={engine}
+                skinUi={activeSkinUi}
+                themeStyle={activeSkinConfig.themeStyle}
+                loading={loadingList}
+                loadingMore={loadingMore}
+                hasMore={engine === 'osu' ? osuHasMore : libraryPage + 1 < sonolusPageCount}
+                onReachEnd={handleLoadMoreLibrary}
+                emptyText={
+                  engine === 'osu'
+                    ? '找不到符合條件的 osu! 譜面'
+                    : '找不到符合條件的世界企劃譜面'
+                }
+                previewingUrl={previewingUrl}
+                onTogglePreview={togglePreview}
+              />
 
-              {!loadingList &&
-                (libraryPage > 0 ||
-                  (engine === 'osu' ? osuHasMore : sonolusPageCount > 1)) && (
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <button
-                      type="button"
-                      disabled={libraryPage <= 0 || loadingList}
-                      onClick={() => handlePageChange(libraryPage - 1)}
-                      className="h-11 px-4 rounded-xl bg-[#111521] border border-white/10 hover:border-white/25 disabled:opacity-40 disabled:pointer-events-none text-xs font-semibold text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                    >
-                      <ChevronLeft className="w-4 h-4" />
-                      上一頁
-                    </button>
-                    <span className="text-xs text-slate-400 font-mono-num whitespace-nowrap">
-                      {engine === 'sekai' && sonolusPageCount > 0
-                        ? `第 ${libraryPage + 1} / ${sonolusPageCount} 頁`
-                        : `第 ${libraryPage + 1} 頁`}
+              {/* Portrait Unified Bottom Console Deck (Flush Native Glass) */}
+              <div
+                className="wide:hidden shrink-0 -mx-3 px-3 pt-2 pb-2 backdrop-blur-2xl border-t space-y-2 transition-colors duration-300"
+                style={{
+                  backgroundColor: activeSkinUi.surfaceElevated,
+                  borderColor: activeSkinUi.borderColor,
+                }}
+              >
+                {/* Post-selection Multi-Singer Switcher (only shown once song is selected and has >1 singer/vocal) */}
+                {engine === 'sekai' && activeSonolusVocals.length > 1 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                    <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1 shrink-0">
+                      <Mic2 className="w-3 h-3" style={{ color: activeSkinUi.accentPrimary }} />
+                      歌手
                     </span>
-                    <button
-                      type="button"
-                      disabled={
-                        loadingList ||
-                        (engine === 'osu'
-                          ? !osuHasMore
-                          : libraryPage + 1 >= sonolusPageCount)
-                      }
-                      onClick={() => handlePageChange(libraryPage + 1)}
-                      className="h-11 px-4 rounded-xl bg-[#111521] border border-white/10 hover:border-white/25 disabled:opacity-40 disabled:pointer-events-none text-xs font-semibold text-slate-200 flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                    >
-                      下一頁
-                      <ChevronRight className="w-4 h-4" />
-                    </button>
+                    {activeSonolusVocals.map((v, vIdx) => {
+                      const isSel = vIdx === selectedVocalIdx;
+                      return (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedVocalIdx(vIdx);
+                            if (previewingUrl) togglePreview(v.bgmUrl);
+                          }}
+                          style={
+                            isSel
+                              ? {
+                                  backgroundColor: `${activeSkinUi.accentPrimary}28`,
+                                  borderColor: activeSkinUi.accentPrimary,
+                                  color: '#FFFFFF',
+                                }
+                              : undefined
+                          }
+                          className={`native-tap h-7 px-2.5 rounded-lg border text-[11px] font-semibold shrink-0 whitespace-nowrap ${
+                            isSel
+                              ? ''
+                              : 'bg-white/[0.045] border-white/[0.07] text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {v.singers && v.singers !== v.caption ? v.singers : v.caption}
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
+
+                {engine === 'sekai' &&
+                  sonolusServer === 'untitled' &&
+                  selectedSonolusGroup?.variants &&
+                  selectedSonolusGroup.variants.length > 1 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                      <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1 shrink-0">
+                        <Mic2 className="w-3 h-3" style={{ color: activeSkinUi.accentPrimary }} />
+                        版本
+                      </span>
+                      {selectedSonolusGroup.variants.map((vr, vIdx) => {
+                        const isSel = vIdx === selectedSonolusVariantIdx;
+                        return (
+                          <button
+                            key={vr.variantKey}
+                            type="button"
+                            onClick={() => handleSelectSonolusVariant(vIdx)}
+                            style={
+                              isSel
+                                ? {
+                                    backgroundColor: `${activeSkinUi.accentPrimary}28`,
+                                    borderColor: activeSkinUi.accentPrimary,
+                                    color: '#FFFFFF',
+                                  }
+                                : undefined
+                            }
+                            className={`native-tap h-7 px-2.5 rounded-lg border text-[11px] font-semibold shrink-0 whitespace-nowrap max-w-[160px] truncate ${
+                              isSel
+                                ? ''
+                                : 'bg-white/[0.045] border-white/[0.07] text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {vr.singerLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                {engine === 'osu' && selectedOsuGroup && selectedOsuGroup.variants.length > 1 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                    <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1 shrink-0">
+                      <Mic2 className="w-3 h-3" style={{ color: activeSkinUi.accentSecondary }} />
+                      歌手
+                    </span>
+                    {selectedOsuGroup.variants.map((variant) => {
+                      const isSel = selectedOsuSet?.id === variant.id;
+                      return (
+                        <button
+                          key={variant.id}
+                          type="button"
+                          onClick={() => handleSelectOsuSet(variant, true)}
+                          style={
+                            isSel
+                              ? {
+                                  backgroundColor: `${activeSkinUi.accentSecondary}28`,
+                                  borderColor: activeSkinUi.accentSecondary,
+                                  color: '#FFFFFF',
+                                }
+                              : undefined
+                          }
+                          className={`native-tap h-7 px-2.5 rounded-lg border text-[11px] font-semibold shrink-0 whitespace-nowrap max-w-[160px] truncate ${
+                            isSel
+                              ? ''
+                              : 'bg-white/[0.045] border-white/[0.07] text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {variant.artist}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {engine === 'sekai' && selectedSonolusGroup ? (
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                    {activeSonolusLevels.map((lvl, idx) => {
+                      const isSel = idx === selectedSonolusDiffIdx;
+                      const badgeCls =
+                        SEKAI_DIFF_BADGE[lvl.difficultyTag.toUpperCase()] ||
+                        'text-teal-300 border-teal-400/40 bg-teal-500/15';
+                      const diffTier = getSonolusDiffTier(lvl, clearRecords, history);
+                      return (
+                        <button
+                          key={lvl.name}
+                          type="button"
+                          onClick={() => setSelectedSonolusDiffIdx(idx)}
+                          className={`native-tap h-8 px-2.5 rounded-[10px] border shrink-0 flex items-center gap-1.5 whitespace-nowrap ${
+                            isSel
+                              ? `${badgeCls} ring-1 ring-white/35`
+                              : 'bg-white/[0.045] border-white/[0.07] text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          <DifficultyDiamonds tiers={[diffTier]} size="xs" />
+                          <span className="text-[11px] font-bold">{lvl.difficultyTag}</span>
+                          <span className="font-mono-num text-[11px] font-bold">
+                            Lv.{lvl.rating}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : engine === 'osu' && selectedOsuSet ? (
+                  unpackingSet ? (
+                    <div className="h-8 flex items-center gap-2 px-1 text-xs text-slate-400">
+                      <Loader2
+                        className="w-3.5 h-3.5 animate-spin shrink-0"
+                        style={{ color: activeSkinUi.accentSecondary }}
+                      />
+                      <span>正在載入譜面難度...</span>
+                    </div>
+                  ) : unpackedDiffs.length > 0 ? (
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                      {unpackedDiffs.map((d, idx) => {
+                        const isSel = idx === selectedUnpackedIdx;
+                        const diffTier = getOsuDiffTier(selectedOsuSet, d.version, clearRecords, history);
+                        return (
+                          <button
+                            key={d.filename}
+                            type="button"
+                            onClick={() => setSelectedUnpackedIdx(idx)}
+                            className={`native-tap h-8 px-3 rounded-[10px] border shrink-0 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap max-w-[175px] ${
+                              isSel
+                                ? 'bg-pink-500/20 border-pink-400/70 text-white'
+                                : 'bg-white/[0.045] border-white/[0.07] text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            <DifficultyDiamonds tiers={[diffTier]} size="xs" />
+                            <span className="truncate">{d.version}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="h-8 flex items-center px-1 text-xs text-slate-400">
+                      找不到可用的標準模式難度
+                    </div>
+                  )
+                ) : (
+                  <div className="h-8 flex items-center px-1 text-xs text-slate-500">
+                    滑動唱片右側曲目以選擇難度
+                  </div>
+                )}
+
+                {launchError && (
+                  <div className="text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-[10px] px-2.5 py-1.5 line-clamp-2">
+                    {launchError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setMods((m) => ({ ...m, autoPlay: !m.autoPlay }))}
+                    style={
+                      mods.autoPlay
+                        ? {
+                            backgroundColor: `${activeSkinUi.accentPrimary}26`,
+                            borderColor: activeSkinUi.accentPrimary,
+                            color: '#FFFFFF',
+                          }
+                        : undefined
+                    }
+                    className={`native-tap h-8 rounded-[10px] text-[11px] font-semibold border whitespace-nowrap ${
+                      mods.autoPlay ? '' : 'bg-white/[0.045] border-white/[0.07] text-slate-300'
+                    }`}
+                  >
+                    自動 {mods.autoPlay ? '開' : '關'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={cycleOwnedSkinQuick}
+                    className="native-tap h-8 rounded-[10px] text-[11px] font-semibold border bg-white/[0.045] border-white/[0.07] text-slate-200 truncate px-2 whitespace-nowrap"
+                  >
+                    皮膚：{activeSkinConfig.name.split(' ')[0]}
+                  </button>
+                  {engine === 'sekai' ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMods((m) => ({
+                          ...m,
+                          sekaiNoteSpeed: m.sekaiNoteSpeed >= 11.5 ? 7.5 : m.sekaiNoteSpeed + 1,
+                        }))
+                      }
+                      className="native-tap h-8 rounded-[10px] text-[11px] font-mono-num font-semibold border bg-white/[0.045] border-white/[0.07] text-slate-200 whitespace-nowrap"
+                    >
+                      流速 {mods.sekaiNoteSpeed.toFixed(1)}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMods((m) => ({
+                          ...m,
+                          speedMultiplier:
+                            m.speedMultiplier === 1 ? 1.25 : m.speedMultiplier === 1.25 ? 0.75 : 1,
+                        }))
+                      }
+                      className="native-tap h-8 rounded-[10px] text-[11px] font-mono-num font-semibold border bg-white/[0.045] border-white/[0.07] text-slate-200 whitespace-nowrap"
+                    >
+                      倍速 {mods.speedMultiplier}x
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-[1fr_auto] gap-2">
+                  {engine === 'sekai' ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={launching || launchingEditor || !selectedSonolus}
+                        onClick={() => void startSonolusPlay()}
+                        style={{
+                          backgroundColor: activeSkinUi.accentPrimary,
+                          color: activeSkinUi.accentOnPrimary,
+                          borderRadius: activeSkinUi.radiusButton,
+                          boxShadow: `0 6px 20px ${activeSkinUi.cdGlowColor}`,
+                        }}
+                        className="native-tap h-11 disabled:opacity-50 text-sm font-black flex items-center justify-center gap-2 whitespace-nowrap"
+                      >
+                        {launching ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            載入譜面中...
+                          </>
+                        ) : (
+                          <>
+                            <Play className="w-4 h-4 fill-current" />
+                            開始遊玩{selectedSonolus ? ` (${selectedSonolus.difficultyTag})` : ''}
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={launching || launchingEditor || !selectedSonolus}
+                        onClick={() => void openEditorFromSonolus()}
+                        style={{ borderRadius: activeSkinUi.radiusButton }}
+                        className="native-tap h-11 px-3.5 bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      >
+                        {launchingEditor ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <PenTool className="w-4 h-4" />
+                        )}
+                        製譜
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={
+                          launching ||
+                          launchingEditor ||
+                          unpackingSet ||
+                          !unpackedDiffs[selectedUnpackedIdx]
+                        }
+                        onClick={() => void startOsuPlay()}
+                        style={{
+                          backgroundColor: activeSkinUi.accentSecondary,
+                          color: '#FFFFFF',
+                          borderRadius: activeSkinUi.radiusButton,
+                          boxShadow: `0 6px 20px ${activeSkinUi.cdGlowColor}`,
+                        }}
+                        className="native-tap h-11 disabled:opacity-50 text-sm font-black flex items-center justify-center gap-2 whitespace-nowrap"
+                      >
+                        {launching ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            載入譜面中...
+                          </>
+                        ) : (
+                          <>
+                            <Play className="w-4 h-4 fill-current" />
+                            開始遊玩 osu!
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={
+                          launching ||
+                          launchingEditor ||
+                          unpackingSet ||
+                          !unpackedDiffs[selectedUnpackedIdx]
+                        }
+                        onClick={() => void openEditorFromOsu()}
+                        style={{ borderRadius: activeSkinUi.radiusButton }}
+                        className="native-tap h-11 px-3.5 bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                      >
+                        {launchingEditor ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <PenTool className="w-4 h-4" />
+                        )}
+                        製譜
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
             </section>
 
             {/* Right Column: Desktop & Phone-Landscape Detail & Launch Panel */}
-            <aside className="hidden wide:block sticky top-3 lg:top-6 wide:max-h-[calc(100dvh-3.75rem)] wide:overflow-y-auto">
+            <aside className="hidden wide:flex wide:flex-col min-h-0 overflow-y-auto overscroll-contain">
               <DetailPanel
                 engine={engine}
+                selectedOsuGroup={selectedOsuGroup}
                 selectedOsuSet={selectedOsuSet}
+                onSelectOsuVariant={(variant) => handleSelectOsuSet(variant, true)}
                 unpackedDiffs={unpackedDiffs}
                 selectedUnpackedIdx={selectedUnpackedIdx}
                 onSelectDiffIdx={setSelectedUnpackedIdx}
                 unpackingSet={unpackingSet}
                 selectedSonolusGroup={selectedSonolusGroup}
+                selectedSonolusVariantIdx={selectedSonolusVariantIdx}
+                onSelectSonolusVariantIdx={handleSelectSonolusVariant}
+                activeSonolusLevels={activeSonolusLevels}
+                activeSonolusVocals={activeSonolusVocals}
+                selectedVocalIdx={selectedVocalIdx}
+                onSelectVocalIdx={(vIdx) => {
+                  setSelectedVocalIdx(vIdx);
+                  const nextVocal = activeSonolusVocals[vIdx];
+                  if (previewingUrl && nextVocal) togglePreview(nextVocal.bgmUrl);
+                }}
                 selectedSonolusDiffIdx={selectedSonolusDiffIdx}
                 onSelectSonolusDiffIdx={setSelectedSonolusDiffIdx}
+                clearRecords={clearRecords}
+                history={history}
+                skinUi={activeSkinUi}
                 ownedSkins={ownedSkinsList}
                 mods={mods}
                 onUpdateMods={setMods}
@@ -2762,64 +3639,32 @@ function BeatStageApp() {
         )}
       </main>
 
-      {/* Mobile Portrait Bottom Sheet for Song Details */}
-      {mobileDetailOpen && activeTab === 'library' && (
-        <div className="fixed inset-0 z-40 wide:hidden bg-black/70 backdrop-blur-sm flex items-end justify-center">
-          <div className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto bg-[#111521] border-t border-white/15 rounded-t-3xl p-4 pb-safe px-safe">
-            <div className="flex items-center justify-between mb-3">
-              <div className="w-10 h-1 bg-white/20 rounded-full mx-auto" />
-              <button
-                type="button"
-                onClick={() => setMobileDetailOpen(false)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-white"
-                aria-label="收合"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <DetailPanel
-              engine={engine}
-              selectedOsuSet={selectedOsuSet}
-              unpackedDiffs={unpackedDiffs}
-              selectedUnpackedIdx={selectedUnpackedIdx}
-              onSelectDiffIdx={setSelectedUnpackedIdx}
-              unpackingSet={unpackingSet}
-              selectedSonolusGroup={selectedSonolusGroup}
-              selectedSonolusDiffIdx={selectedSonolusDiffIdx}
-              onSelectSonolusDiffIdx={setSelectedSonolusDiffIdx}
-              ownedSkins={ownedSkinsList}
-              mods={mods}
-              onUpdateMods={setMods}
-              launching={launching}
-              launchingEditor={launchingEditor}
-              launchError={launchError}
-              previewingUrl={previewingUrl}
-              onTogglePreview={togglePreview}
-              onStartOsu={() => void startOsuPlay()}
-              onStartSonolus={() => void startSonolusPlay()}
-              onEditOsu={() => void openEditorFromOsu()}
-              onEditSonolus={() => void openEditorFromSonolus()}
-              useProxy={!isStaticHost || Boolean(customApiBase || ENV_API_BASE)}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Mobile Portrait Fixed Bottom Thumb Navigation Bar (5 Tabs) */}
-      <nav className="fixed bottom-0 left-0 right-0 z-30 wide:hidden bg-[#0D1018]/95 backdrop-blur-md border-t border-white/10 pb-[env(safe-area-inset-bottom)] px-safe">
-        <div className="grid grid-cols-5 h-14 items-center">
+      {/* Mobile Portrait Native Bottom Tab Bar (5 Tabs) */}
+      <nav
+        className="relative z-30 shrink-0 wide:hidden backdrop-blur-2xl border-t pb-[env(safe-area-inset-bottom)] px-safe transition-colors duration-300"
+        style={{
+          backgroundColor: activeSkinUi.headerBg,
+          borderColor: activeSkinUi.borderColor,
+        }}
+      >
+        <div className="grid grid-cols-5 h-13 items-center">
           <button
             type="button"
             onClick={() => {
               setEngine('sekai');
               setActiveTab('library');
             }}
-            className={`flex flex-col items-center justify-center h-full ${
-              activeTab === 'library' && engine === 'sekai' ? 'text-teal-400' : 'text-slate-400'
+            style={
+              activeTab === 'library' && engine === 'sekai'
+                ? { color: activeSkinUi.accentPrimary }
+                : undefined
+            }
+            className={`native-tap flex flex-col items-center justify-center h-full ${
+              activeTab === 'library' && engine === 'sekai' ? '' : 'text-slate-400'
             }`}
           >
-            <Music className="w-5 h-5" />
-            <span className="text-[10px] font-medium mt-0.5">SEKAI</span>
+            <Music className="w-[19px] h-[19px]" />
+            <span className="text-[10px] font-semibold mt-0.5">SEKAI</span>
           </button>
           <button
             type="button"
@@ -2827,42 +3672,47 @@ function BeatStageApp() {
               setEngine('osu');
               setActiveTab('library');
             }}
-            className={`flex flex-col items-center justify-center h-full ${
-              activeTab === 'library' && engine === 'osu' ? 'text-pink-400' : 'text-slate-400'
+            style={
+              activeTab === 'library' && engine === 'osu'
+                ? { color: activeSkinUi.accentSecondary }
+                : undefined
+            }
+            className={`native-tap flex flex-col items-center justify-center h-full ${
+              activeTab === 'library' && engine === 'osu' ? '' : 'text-slate-400'
             }`}
           >
-            <Disc3 className="w-5 h-5" />
-            <span className="text-[10px] font-medium mt-0.5">osu!</span>
+            <Disc3 className="w-[19px] h-[19px]" />
+            <span className="text-[10px] font-semibold mt-0.5">osu!</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('community')}
-            className={`flex flex-col items-center justify-center h-full ${
+            className={`native-tap flex flex-col items-center justify-center h-full ${
               activeTab === 'community' ? 'text-teal-300' : 'text-slate-400'
             }`}
           >
-            <Globe2 className="w-5 h-5" />
-            <span className="text-[10px] font-medium mt-0.5">社群譜</span>
+            <Globe2 className="w-[19px] h-[19px]" />
+            <span className="text-[10px] font-semibold mt-0.5">社群譜</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('history')}
-            className={`flex flex-col items-center justify-center h-full ${
+            className={`native-tap flex flex-col items-center justify-center h-full ${
               activeTab === 'history' ? 'text-white' : 'text-slate-400'
             }`}
           >
-            <Trophy className="w-5 h-5" />
-            <span className="text-[10px] font-medium mt-0.5">紀錄</span>
+            <Trophy className="w-[19px] h-[19px]" />
+            <span className="text-[10px] font-semibold mt-0.5">紀錄</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('settings')}
-            className={`flex flex-col items-center justify-center h-full ${
+            className={`native-tap flex flex-col items-center justify-center h-full ${
               activeTab === 'settings' ? 'text-white' : 'text-slate-400'
             }`}
           >
-            <SlidersHorizontal className="w-5 h-5" />
-            <span className="text-[10px] font-medium mt-0.5">皮膚</span>
+            <SlidersHorizontal className="w-[19px] h-[19px]" />
+            <span className="text-[10px] font-semibold mt-0.5">皮膚</span>
           </button>
         </div>
       </nav>
@@ -2871,6 +3721,7 @@ function BeatStageApp() {
       {lastResult && (
         <ResultScreen
           result={lastResult}
+          skinUi={activeSkinUi}
           onRetry={handleRetryFromResult}
           onBack={() => setLastResult(null)}
         />
@@ -2921,14 +3772,25 @@ function BeatStageApp() {
 
 interface DetailPanelProps {
   engine: LibraryEngine;
+  selectedOsuGroup: OsuSongGroup | null;
   selectedOsuSet: OsuBeatmapSet | null;
+  onSelectOsuVariant: (set: OsuBeatmapSet) => void;
   unpackedDiffs: OsuUnpackedDiff[];
   selectedUnpackedIdx: number;
   onSelectDiffIdx: (idx: number) => void;
   unpackingSet: boolean;
   selectedSonolusGroup: SonolusSongGroup | null;
+  selectedSonolusVariantIdx: number;
+  onSelectSonolusVariantIdx: (idx: number) => void;
+  activeSonolusLevels: SonolusLevelItem[];
+  activeSonolusVocals: SonolusVocalOption[];
+  selectedVocalIdx: number;
+  onSelectVocalIdx: (idx: number) => void;
   selectedSonolusDiffIdx: number;
   onSelectSonolusDiffIdx: (idx: number) => void;
+  clearRecords: ClearRecordsMap;
+  history: PlayResult[];
+  skinUi: SkinUiTheme;
   ownedSkins: NoteSkinConfig[];
   mods: GameMods;
   onUpdateMods: React.Dispatch<React.SetStateAction<GameMods>>;
@@ -2955,14 +3817,25 @@ const SEKAI_DIFF_BADGE: Record<string, string> = {
 
 const DetailPanel: React.FC<DetailPanelProps> = ({
   engine,
+  selectedOsuGroup,
   selectedOsuSet,
+  onSelectOsuVariant,
   unpackedDiffs,
   selectedUnpackedIdx,
   onSelectDiffIdx,
   unpackingSet,
   selectedSonolusGroup,
+  selectedSonolusVariantIdx,
+  onSelectSonolusVariantIdx,
+  activeSonolusLevels,
+  activeSonolusVocals,
+  selectedVocalIdx,
+  onSelectVocalIdx,
   selectedSonolusDiffIdx,
   onSelectSonolusDiffIdx,
+  clearRecords,
+  history,
+  skinUi,
   ownedSkins,
   mods,
   onUpdateMods,
@@ -2988,74 +3861,148 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
   if (engine === 'osu') {
     if (!selectedOsuSet) {
       return (
-        <div className="bg-[#111521] border border-white/10 rounded-3xl overflow-hidden">
+        <div
+          className="backdrop-blur-2xl border overflow-hidden"
+          style={{
+            backgroundColor: skinUi.surfaceBg,
+            borderColor: skinUi.borderColor,
+            borderRadius: skinUi.radiusCard,
+          }}
+        >
           <img src={STAGE_BG} alt="Rhythm Stage" className="w-full h-56 object-cover opacity-50" />
           <div className="p-6 text-center text-sm text-slate-400">
-            從左側曲庫點選任一 osu! 譜面即可展開難度、開打或製譜
+            從左側滑動歌曲卡片即可展開難度、切換歌手、開打或製譜
           </div>
         </div>
       );
     }
 
     const activeDiff = unpackedDiffs[selectedUnpackedIdx];
+    const osuSongDiamonds = getOsuDiamonds(selectedOsuSet, clearRecords, history);
 
     return (
-      <div className="bg-[#111521] border border-white/10 rounded-3xl overflow-hidden space-y-5 compact-landscape:space-y-3">
-        <div className="relative h-48 compact-landscape:h-28 overflow-hidden">
+      <div
+        className="backdrop-blur-2xl border overflow-hidden space-y-5 compact-landscape:space-y-2.5 transition-colors duration-300"
+        style={{
+          backgroundColor: skinUi.surfaceElevated,
+          borderColor: skinUi.borderColor,
+          borderRadius: skinUi.radiusCard,
+        }}
+      >
+        <div className="relative h-48 compact-landscape:h-22 overflow-hidden">
           <CoverImage
             src={selectedOsuSet.coverUrl}
             alt={selectedOsuSet.title}
             className="w-full h-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#111521] via-[#111521]/55 to-transparent" />
-          <div className="absolute bottom-4 compact-landscape:bottom-2.5 left-5 compact-landscape:left-4 right-5 compact-landscape:right-4 flex items-end justify-between gap-3">
+          <div
+            className="absolute inset-0"
+            style={{
+              background: `linear-gradient(to top, ${skinUi.surfaceElevated} 4%, rgba(13,15,22,0.55) 60%, transparent 100%)`,
+            }}
+          />
+          <div className="absolute bottom-4 compact-landscape:bottom-2 left-5 compact-landscape:left-3.5 right-5 compact-landscape:right-3.5 flex items-end justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-xs text-pink-300 font-medium">
+              <div
+                className="text-xs compact-landscape:text-[11px] font-semibold"
+                style={{ color: skinUi.accentSecondary }}
+              >
                 osu! Standard · {selectedOsuSet.creator}
               </div>
-              <h2 className="font-display text-xl sm:text-2xl compact-landscape:text-lg font-bold text-white truncate">
-                {selectedOsuSet.title}
-              </h2>
-              <p className="text-xs text-slate-300 truncate">
+              <div className="flex items-center gap-2 min-w-0">
+                <h2 className="font-display text-xl sm:text-2xl compact-landscape:text-base font-black tracking-tight text-white truncate">
+                  {selectedOsuSet.title}
+                </h2>
+                <DifficultyDiamonds tiers={osuSongDiamonds} size="sm" />
+              </div>
+              <p className="text-xs compact-landscape:text-[11px] text-slate-300 truncate">
                 {selectedOsuSet.artist} · {Math.round(selectedOsuSet.bpm)} BPM
               </p>
             </div>
             <button
               type="button"
               onClick={() => onTogglePreview(selectedOsuSet.previewUrl)}
-              className="min-h-[44px] compact-landscape:min-h-[36px] px-3.5 rounded-xl bg-black/55 hover:bg-black/75 text-white text-xs font-medium flex items-center gap-1.5 backdrop-blur-md shrink-0"
+              style={{ borderRadius: skinUi.radiusButton }}
+              className="native-tap min-h-[40px] compact-landscape:min-h-[34px] px-3.5 compact-landscape:px-2.5 bg-black/55 hover:bg-black/75 border border-white/10 text-white text-xs font-semibold flex items-center gap-1.5 backdrop-blur-md shrink-0 whitespace-nowrap"
             >
-              <Volume2 className="w-4 h-4 text-pink-400" />
+              <Volume2 className="w-4 h-4" style={{ color: skinUi.accentSecondary }} />
               {previewingUrl === selectedOsuSet.previewUrl ? '停止試聽' : '試聽'}
             </button>
           </div>
         </div>
 
-        <div className="px-5 compact-landscape:px-4 pb-6 compact-landscape:pb-4 space-y-4 compact-landscape:space-y-2.5">
-          <div className="space-y-2">
-            <div className="text-xs font-medium text-slate-400">選擇譜面難度</div>
+        <div className="px-5 compact-landscape:px-3.5 pb-6 compact-landscape:pb-3 space-y-4 compact-landscape:space-y-2">
+          {selectedOsuGroup && selectedOsuGroup.variants.length > 1 && (
+            <div className="space-y-1.5">
+              <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
+                <Mic2 className="w-3.5 h-3.5" style={{ color: skinUi.accentSecondary }} />
+                歌手 / 版本切換（共 {selectedOsuGroup.variants.length} 個版本）
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {selectedOsuGroup.variants.map((variant) => {
+                  const isSel = selectedOsuSet.id === variant.id;
+                  return (
+                    <button
+                      key={variant.id}
+                      type="button"
+                      onClick={() => onSelectOsuVariant(variant)}
+                      style={
+                        isSel
+                          ? {
+                              backgroundColor: `${skinUi.accentSecondary}28`,
+                              borderColor: skinUi.accentSecondary,
+                              color: '#FFFFFF',
+                              borderRadius: skinUi.radiusButton,
+                            }
+                          : { borderRadius: skinUi.radiusButton }
+                      }
+                      className={`native-tap px-3 py-1.5 border text-xs font-semibold transition-colors ${
+                        isSel
+                          ? ''
+                          : 'bg-white/[0.04] border-white/[0.08] text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {variant.artist}（{variant.creator}）
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-2 compact-landscape:space-y-1">
+            <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400">
+              選擇譜面難度
+            </div>
             {unpackingSet ? (
-              <div className="py-5 flex items-center justify-center gap-2 text-xs text-slate-400">
-                <Loader2 className="w-4 h-4 animate-spin text-pink-400" />
+              <div className="py-5 compact-landscape:py-3 flex items-center justify-center gap-2 text-xs text-slate-400">
+                <Loader2 className="w-4 h-4 animate-spin" style={{ color: skinUi.accentSecondary }} />
                 正在從網路鏡像下載並解壓譜面...
               </div>
             ) : unpackedDiffs.length > 0 ? (
-              <div className="max-h-44 compact-landscape:max-h-28 overflow-y-auto space-y-1.5 pr-1">
+              <div className="max-h-44 compact-landscape:max-h-24 overflow-y-auto space-y-1.5 compact-landscape:space-y-1 pr-1">
                 {unpackedDiffs.map((d, idx) => {
                   const isSel = idx === selectedUnpackedIdx;
+                  const diffTier = getOsuDiffTier(selectedOsuSet, d.version, clearRecords, history);
                   return (
                     <button
                       key={d.filename}
                       type="button"
                       onClick={() => onSelectDiffIdx(idx)}
-                      className={`w-full text-left px-3.5 py-2.5 rounded-xl border transition-colors flex items-center justify-between gap-2 ${
+                      style={{ borderRadius: skinUi.radiusButton }}
+                      className={`native-tap w-full text-left px-3.5 py-2.5 compact-landscape:py-1.5 border flex items-center justify-between gap-2 ${
                         isSel
-                          ? 'bg-pink-500/15 border-pink-400/60 text-white'
-                          : 'bg-white/[0.03] border-white/5 text-slate-300 hover:bg-white/[0.07]'
+                          ? 'bg-pink-500/18 border-pink-400/70 text-white'
+                          : 'bg-white/[0.035] border-white/[0.07] text-slate-300 hover:bg-white/[0.08]'
                       }`}
                     >
-                      <span className="text-sm font-medium truncate">{d.version}</span>
-                      <span className="font-mono-num text-xs text-slate-400 shrink-0">
+                      <span className="flex items-center gap-2 min-w-0">
+                        <DifficultyDiamonds tiers={[diffTier]} size="sm" />
+                        <span className="text-sm compact-landscape:text-xs font-semibold truncate">
+                          {d.version}
+                        </span>
+                      </span>
+                      <span className="font-mono-num text-xs compact-landscape:text-[11px] text-slate-400 shrink-0">
                         AR {d.ar} · CS {d.cs} · OD {d.od}
                       </span>
                     </button>
@@ -3067,15 +4014,15 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
             )}
           </div>
 
-          {/* Quick Mod & Skin Cycle Row */}
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-2 compact-landscape:gap-1.5">
             <button
               type="button"
               onClick={() => onUpdateMods((m) => ({ ...m, autoPlay: !m.autoPlay }))}
-              className={`h-10 rounded-xl text-xs font-semibold border transition-colors ${
+              style={{ borderRadius: skinUi.radiusButton }}
+              className={`native-tap h-10 compact-landscape:h-8 text-xs compact-landscape:text-[11px] font-semibold border whitespace-nowrap ${
                 mods.autoPlay
-                  ? 'bg-pink-500/20 border-pink-400 text-pink-300'
-                  : 'bg-white/[0.03] border-white/10 text-slate-300'
+                  ? 'bg-pink-500/20 border-pink-400/70 text-pink-200'
+                  : 'bg-white/[0.04] border-white/[0.07] text-slate-300'
               }`}
             >
               自動演示 {mods.autoPlay ? '開' : '關'}
@@ -3083,7 +4030,8 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
             <button
               type="button"
               onClick={cycleOwnedSkin}
-              className="h-10 rounded-xl text-xs font-semibold border bg-white/[0.03] border-white/10 text-slate-200 truncate px-2"
+              style={{ borderRadius: skinUi.radiusButton }}
+              className="native-tap h-10 compact-landscape:h-8 text-xs compact-landscape:text-[11px] font-semibold border bg-white/[0.04] border-white/[0.07] text-slate-200 truncate px-2 whitespace-nowrap"
             >
               皮膚：{activeSkin.name.split(' ')[0]}
             </button>
@@ -3096,24 +4044,31 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
                     m.speedMultiplier === 1 ? 1.25 : m.speedMultiplier === 1.25 ? 0.75 : 1,
                 }))
               }
-              className="h-10 rounded-xl text-xs font-mono-num font-semibold border bg-white/[0.03] border-white/10 text-slate-200"
+              style={{ borderRadius: skinUi.radiusButton }}
+              className="native-tap h-10 compact-landscape:h-8 text-xs compact-landscape:text-[11px] font-mono-num font-semibold border bg-white/[0.04] border-white/[0.07] text-slate-200 whitespace-nowrap"
             >
               倍速 {mods.speedMultiplier}x
             </button>
           </div>
 
           {launchError && (
-            <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2">
+            <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-[12px] px-3 py-2">
               {launchError}
             </div>
           )}
 
-          <div className="grid grid-cols-[1fr_auto] gap-2.5">
+          <div className="grid grid-cols-[1fr_auto] gap-2.5 compact-landscape:gap-2">
             <button
               type="button"
               disabled={launching || launchingEditor || unpackingSet || !activeDiff}
               onClick={onStartOsu}
-              className="h-12 rounded-xl bg-pink-500 hover:bg-pink-400 disabled:opacity-50 text-white font-semibold flex items-center justify-center gap-2 transition-colors"
+              style={{
+                backgroundColor: skinUi.accentSecondary,
+                color: '#FFFFFF',
+                borderRadius: skinUi.radiusButton,
+                boxShadow: `0 6px 20px ${skinUi.cdGlowColor}`,
+              }}
+              className="native-tap h-12 compact-landscape:h-10 disabled:opacity-50 font-black flex items-center justify-center gap-2 whitespace-nowrap"
             >
               {launching ? (
                 <>
@@ -3131,7 +4086,8 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
               type="button"
               disabled={launching || launchingEditor || unpackingSet || !activeDiff}
               onClick={onEditOsu}
-              className="h-12 px-4 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+              style={{ borderRadius: skinUi.radiusButton }}
+              className="native-tap h-12 compact-landscape:h-10 px-4 bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               {launchingEditor ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -3147,84 +4103,195 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
   }
 
   // Sonolus / Project Sekai Detail
-  const activeLevel =
-    selectedSonolusGroup?.levels[selectedSonolusDiffIdx] ||
-    selectedSonolusGroup?.levels[0] ||
-    null;
+  const activeLevel = activeSonolusLevels[selectedSonolusDiffIdx] || activeSonolusLevels[0] || null;
 
   if (!selectedSonolusGroup || !activeLevel) {
     return (
-      <div className="bg-[#111521] border border-white/10 rounded-3xl overflow-hidden">
+      <div
+        className="backdrop-blur-2xl border overflow-hidden"
+        style={{
+          backgroundColor: skinUi.surfaceBg,
+          borderColor: skinUi.borderColor,
+          borderRadius: skinUi.radiusCard,
+        }}
+      >
         <img src={STAGE_BG} alt="SEKAI Stage" className="w-full h-56 object-cover opacity-50" />
         <div className="p-6 text-center text-sm text-slate-400">
-          從左側曲庫點選任一世界企劃 (Sonolus) 歌曲即可選擇難度、開打或以此歌自製譜面
+          從左側滑動歌曲卡片即可選擇難度、切換歌手或以此歌自製譜面
         </div>
       </div>
     );
   }
 
+  const activeVocal = activeSonolusVocals[selectedVocalIdx] || activeSonolusVocals[0] || null;
+  const activeBgmUrl = activeVocal ? activeVocal.bgmUrl : activeLevel.bgmUrl;
+  const songDiamonds = getSonolusDiamonds(activeSonolusLevels, clearRecords, history);
+
   return (
-    <div className="bg-[#111521] border border-white/10 rounded-3xl overflow-hidden space-y-5 compact-landscape:space-y-3">
-      <div className="relative h-48 compact-landscape:h-28 overflow-hidden">
+    <div
+      className="backdrop-blur-2xl border overflow-hidden space-y-5 compact-landscape:space-y-2.5 transition-colors duration-300"
+      style={{
+        backgroundColor: skinUi.surfaceElevated,
+        borderColor: skinUi.borderColor,
+        borderRadius: skinUi.radiusCard,
+      }}
+    >
+      <div className="relative h-48 compact-landscape:h-22 overflow-hidden">
         <CoverImage
           src={selectedSonolusGroup.coverUrl}
           alt={selectedSonolusGroup.title}
           proxy={useProxy && !selectedSonolusGroup.coverUrl.includes('storage.sekai.best')}
           className="w-full h-full object-cover"
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#111521] via-[#111521]/55 to-transparent" />
-        <div className="absolute bottom-4 compact-landscape:bottom-2.5 left-5 compact-landscape:left-4 right-5 compact-landscape:right-4 flex items-end justify-between gap-3">
+        <div
+          className="absolute inset-0"
+          style={{
+            background: `linear-gradient(to top, ${skinUi.surfaceElevated} 4%, rgba(13,15,22,0.55) 60%, transparent 100%)`,
+          }}
+        />
+        <div className="absolute bottom-4 compact-landscape:bottom-2 left-5 compact-landscape:left-3.5 right-5 compact-landscape:right-3.5 flex items-end justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-xs text-teal-300 font-medium">
+            <div
+              className="text-xs compact-landscape:text-[11px] font-semibold"
+              style={{ color: skinUi.accentPrimary }}
+            >
               世界企劃 SEKAI · {activeLevel.difficultyTag} Lv.{activeLevel.rating}
             </div>
-            <h2 className="font-display text-xl sm:text-2xl compact-landscape:text-lg font-bold text-white truncate">
-              {selectedSonolusGroup.title}
-            </h2>
-            <p className="text-xs text-slate-300 truncate">
-              {selectedSonolusGroup.artists} · {activeLevel.author || activeLevel.engineName}
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 className="font-display text-xl sm:text-2xl compact-landscape:text-base font-black tracking-tight text-white truncate">
+                {selectedSonolusGroup.title}
+              </h2>
+              <DifficultyDiamonds tiers={songDiamonds} size="sm" />
+            </div>
+            <p className="text-xs compact-landscape:text-[11px] text-slate-300 truncate">
+              {selectedSonolusGroup.artists}
+              {activeVocal?.singers ? ` · 演唱：${activeVocal.singers}` : ''}
             </p>
           </div>
-          {selectedSonolusGroup.bgmUrl && (
+          {activeBgmUrl && (
             <button
               type="button"
-              onClick={() => onTogglePreview(selectedSonolusGroup.bgmUrl)}
-              className="min-h-[44px] compact-landscape:min-h-[36px] px-3.5 rounded-xl bg-black/55 hover:bg-black/75 text-white text-xs font-medium flex items-center gap-1.5 backdrop-blur-md shrink-0"
+              onClick={() => onTogglePreview(activeBgmUrl)}
+              style={{ borderRadius: skinUi.radiusButton }}
+              className="native-tap min-h-[40px] compact-landscape:min-h-[34px] px-3.5 compact-landscape:px-2.5 bg-black/55 hover:bg-black/75 border border-white/10 text-white text-xs font-semibold flex items-center gap-1.5 backdrop-blur-md shrink-0 whitespace-nowrap"
             >
-              <Volume2 className="w-4 h-4 text-teal-400" />
-              {previewingUrl === selectedSonolusGroup.bgmUrl ? '停止試聽' : '試聽'}
+              <Volume2 className="w-4 h-4" style={{ color: skinUi.accentPrimary }} />
+              {previewingUrl === activeBgmUrl ? '停止試聽' : '試聽'}
             </button>
           )}
         </div>
       </div>
 
-      <div className="px-5 compact-landscape:px-4 pb-6 compact-landscape:pb-4 space-y-4 compact-landscape:space-y-2.5">
-        {/* Difficulty Selector inside song detail */}
-        <div className="space-y-2">
-          <div className="text-xs font-medium text-slate-400">
-            選擇譜面難度（共 {selectedSonolusGroup.levels.length} 種）
+      <div className="px-5 compact-landscape:px-3.5 pb-6 compact-landscape:pb-3 space-y-4 compact-landscape:space-y-2">
+        {/* Post-Selection Singer / Vocal Switcher for SEKAI */}
+        {activeSonolusVocals.length > 1 && (
+          <div className="space-y-1.5">
+            <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
+              <Mic2 className="w-3.5 h-3.5" style={{ color: skinUi.accentPrimary }} />
+              歌手 / 演唱版本切換（共 {activeSonolusVocals.length} 種音源）
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {activeSonolusVocals.map((v, vIdx) => {
+                const isSel = vIdx === selectedVocalIdx;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => onSelectVocalIdx(vIdx)}
+                    style={
+                      isSel
+                        ? {
+                            backgroundColor: `${skinUi.accentPrimary}28`,
+                            borderColor: skinUi.accentPrimary,
+                            color: '#FFFFFF',
+                            borderRadius: skinUi.radiusButton,
+                          }
+                        : { borderRadius: skinUi.radiusButton }
+                    }
+                    className={`native-tap px-3 py-1.5 border text-xs font-semibold transition-colors ${
+                      isSel
+                        ? ''
+                        : 'bg-white/[0.04] border-white/[0.08] text-slate-300 hover:bg-white/10'
+                    }`}
+                  >
+                    {v.singers && v.singers !== v.caption ? `${v.caption} (${v.singers})` : v.caption}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
-            {selectedSonolusGroup.levels.map((lvl, idx) => {
+        )}
+
+        {/* Post-Selection Variant Switcher for Untitled */}
+        {selectedSonolusGroup.variants && selectedSonolusGroup.variants.length > 1 && (
+          <div className="space-y-1.5">
+            <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
+              <Mic2 className="w-3.5 h-3.5" style={{ color: skinUi.accentPrimary }} />
+              歌手 / 譜師版本切換（共 {selectedSonolusGroup.variants.length} 個版本）
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {selectedSonolusGroup.variants.map((vr, vIdx) => {
+                const isSel = vIdx === selectedSonolusVariantIdx;
+                return (
+                  <button
+                    key={vr.variantKey}
+                    type="button"
+                    onClick={() => onSelectSonolusVariantIdx(vIdx)}
+                    style={
+                      isSel
+                        ? {
+                            backgroundColor: `${skinUi.accentPrimary}28`,
+                            borderColor: skinUi.accentPrimary,
+                            color: '#FFFFFF',
+                            borderRadius: skinUi.radiusButton,
+                          }
+                        : { borderRadius: skinUi.radiusButton }
+                    }
+                    className={`native-tap px-3 py-1.5 border text-xs font-semibold transition-colors ${
+                      isSel
+                        ? ''
+                        : 'bg-white/[0.04] border-white/[0.08] text-slate-300 hover:bg-white/10'
+                    }`}
+                  >
+                    {vr.singerLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Difficulty Selector inside song detail */}
+        <div className="space-y-2 compact-landscape:space-y-1">
+          <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400">
+            選擇譜面難度（共 {activeSonolusLevels.length} 種）
+          </div>
+          <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5 compact-landscape:gap-1">
+            {activeSonolusLevels.map((lvl, idx) => {
               const isSel = idx === selectedSonolusDiffIdx;
               const badgeCls =
                 SEKAI_DIFF_BADGE[lvl.difficultyTag.toUpperCase()] ||
                 'text-teal-300 border-teal-400/40 bg-teal-500/15';
+              const diffTier = getSonolusDiffTier(lvl, clearRecords, history);
               return (
                 <button
                   key={lvl.name}
                   type="button"
                   onClick={() => onSelectSonolusDiffIdx(idx)}
-                  className={`py-2 px-1.5 rounded-xl border text-center transition-all ${
+                  style={{ borderRadius: skinUi.radiusButton }}
+                  className={`native-tap py-2 compact-landscape:py-1.5 px-1.5 border text-center ${
                     isSel
                       ? `${badgeCls} ring-1 ring-white/40`
-                      : 'bg-white/[0.03] border-white/10 text-slate-400 hover:bg-white/[0.08] hover:text-white'
+                      : 'bg-white/[0.035] border-white/[0.07] text-slate-400 hover:bg-white/[0.08] hover:text-white'
                   }`}
                 >
-                  <div className="text-[10px] font-bold tracking-wide truncate">
-                    {lvl.difficultyTag}
+                  <div className="flex items-center justify-center gap-1">
+                    <DifficultyDiamonds tiers={[diffTier]} size="xs" />
+                    <span className="text-[10px] font-bold tracking-wide truncate">
+                      {lvl.difficultyTag}
+                    </span>
                   </div>
-                  <div className="font-mono-num text-xs font-bold mt-0.5">
+                  <div className="font-mono-num text-xs compact-landscape:text-[11px] font-bold mt-0.5">
                     Lv.{lvl.rating}
                   </div>
                 </button>
@@ -3233,14 +4300,22 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-3 gap-2 compact-landscape:gap-1.5">
           <button
             type="button"
             onClick={() => onUpdateMods((m) => ({ ...m, autoPlay: !m.autoPlay }))}
-            className={`h-10 rounded-xl text-xs font-semibold border transition-colors ${
+            style={
               mods.autoPlay
-                ? 'bg-teal-500/20 border-teal-400 text-teal-300'
-                : 'bg-white/[0.03] border-white/10 text-slate-300'
+                ? {
+                    backgroundColor: `${skinUi.accentPrimary}26`,
+                    borderColor: skinUi.accentPrimary,
+                    color: '#FFFFFF',
+                    borderRadius: skinUi.radiusButton,
+                  }
+                : { borderRadius: skinUi.radiusButton }
+            }
+            className={`native-tap h-10 compact-landscape:h-8 text-xs compact-landscape:text-[11px] font-semibold border whitespace-nowrap ${
+              mods.autoPlay ? '' : 'bg-white/[0.04] border-white/[0.07] text-slate-300'
             }`}
           >
             自動演示 {mods.autoPlay ? '開' : '關'}
@@ -3248,7 +4323,8 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
           <button
             type="button"
             onClick={cycleOwnedSkin}
-            className="h-10 rounded-xl text-xs font-semibold border bg-white/[0.03] border-white/10 text-slate-200 truncate px-2"
+            style={{ borderRadius: skinUi.radiusButton }}
+            className="native-tap h-10 compact-landscape:h-8 text-xs compact-landscape:text-[11px] font-semibold border bg-white/[0.04] border-white/[0.07] text-slate-200 truncate px-2 whitespace-nowrap"
           >
             皮膚：{activeSkin.name.split(' ')[0]}
           </button>
@@ -3260,24 +4336,31 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
                 sekaiNoteSpeed: m.sekaiNoteSpeed >= 11.5 ? 7.5 : m.sekaiNoteSpeed + 1,
               }))
             }
-            className="h-10 rounded-xl text-xs font-mono-num font-semibold border bg-white/[0.03] border-white/10 text-slate-200"
+            style={{ borderRadius: skinUi.radiusButton }}
+            className="native-tap h-10 compact-landscape:h-8 text-xs compact-landscape:text-[11px] font-mono-num font-semibold border bg-white/[0.04] border-white/[0.07] text-slate-200 whitespace-nowrap"
           >
             流速 {mods.sekaiNoteSpeed.toFixed(1)}
           </button>
         </div>
 
         {launchError && (
-          <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2">
+          <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-[12px] px-3 py-2">
             {launchError}
           </div>
         )}
 
-        <div className="grid grid-cols-[1fr_auto] gap-2.5">
+        <div className="grid grid-cols-[1fr_auto] gap-2.5 compact-landscape:gap-2">
           <button
             type="button"
             disabled={launching || launchingEditor}
             onClick={onStartSonolus}
-            className="h-12 rounded-xl bg-teal-500 hover:bg-teal-400 disabled:opacity-50 text-slate-950 font-semibold flex items-center justify-center gap-2 transition-colors"
+            style={{
+              backgroundColor: skinUi.accentPrimary,
+              color: skinUi.accentOnPrimary,
+              borderRadius: skinUi.radiusButton,
+              boxShadow: `0 6px 20px ${skinUi.cdGlowColor}`,
+            }}
+            className="native-tap h-12 compact-landscape:h-10 disabled:opacity-50 font-black flex items-center justify-center gap-2 whitespace-nowrap"
           >
             {launching ? (
               <>
@@ -3295,7 +4378,8 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
             type="button"
             disabled={launching || launchingEditor}
             onClick={onEditSonolus}
-            className="h-12 px-4 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap"
+            style={{ borderRadius: skinUi.radiusButton }}
+            className="native-tap h-12 compact-landscape:h-10 px-4 bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
           >
             {launchingEditor ? (
               <Loader2 className="w-4 h-4 animate-spin" />

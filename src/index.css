@@ -12,9 +12,9 @@
 
 @layer base {
   :root {
-    --font-display: 'Outfit', 'Plus Jakarta Sans', system-ui, sans-serif;
-    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang TC', 'Noto Sans TC', 'Outfit', system-ui, sans-serif;
+    --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang TC', 'Noto Sans TC', system-ui, sans-serif;
+    --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', monospace;
     --app-height: 100dvh;
   }
 
@@ -22,10 +22,14 @@
   body,
   #root {
     min-height: var(--app-height);
-    height: 100%;
+    height: var(--app-height);
+    max-height: var(--app-height);
+    overflow: hidden;
     overscroll-behavior: none;
+    background-color: #07080C;
     font-family: var(--font-sans);
     -webkit-tap-highlight-color: transparent;
+    -webkit-font-smoothing: antialiased;
   }
 }
 
@@ -35,6 +39,14 @@
   left: 0;
   right: 0;
   height: var(--app-height, 100dvh);
+  overflow: hidden;
+}
+
+.native-tap {
+  transition: transform 110ms cubic-bezier(0.2, 0, 0, 1), background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+.native-tap:active {
+  transform: scale(0.965);
 }
 
 .font-display {
@@ -50,6 +62,62 @@
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes cd-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.cd-spin-slow {
+  animation: cd-spin 18s linear infinite;
+}
+
+.cd-spin-fast {
+  animation: cd-spin 5.5s linear infinite;
+}
+
+@keyframes skinFallDown {
+  0% {
+    transform: translate3d(0, -24px, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(18px, 52vh, 0) rotate(180deg);
+  }
+  100% {
+    transform: translate3d(-12px, 108vh, 0) rotate(360deg);
+  }
+}
+
+@keyframes skinRiseUp {
+  0% {
+    transform: translate3d(0, 24px, 0) scale(0.85);
+  }
+  50% {
+    transform: translate3d(-14px, -52vh, 0) scale(1.05);
+  }
+  100% {
+    transform: translate3d(12px, -108vh, 0) scale(0.95);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cd-spin-slow,
+  .cd-spin-fast {
+    animation: none;
+  }
 }
 
 .pb-safe {
