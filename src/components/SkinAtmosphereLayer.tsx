@@ -14,10 +14,19 @@ export const SkinAtmosphereLayer: React.FC<SkinAtmosphereLayerProps> = ({
 }) => {
   const particles = useMemo(() => {
     const count =
-      themeStyle === 'christmas' || themeStyle === 'sakura' || themeStyle === 'ocean' ? 16 : 0;
+      themeStyle === 'christmas' ||
+      themeStyle === 'sakura' ||
+      themeStyle === 'ocean' ||
+      themeStyle === 'matcha' ||
+      themeStyle === 'galaxy' ||
+      themeStyle === 'sunset' ||
+      themeStyle === 'citrus'
+        ? 16
+        : 0;
     return Array.from({ length: count }, (_, idx) => ({
       id: idx,
       leftPct: ((idx * 37 + 11) % 94) + 3,
+      topPct: ((idx * 53 + 7) % 88) + 6,
       sizePx: 6 + ((idx * 5) % 8),
       delaySec: ((idx * 1.37) % 9).toFixed(2),
       durationSec: (7.5 + ((idx * 1.9) % 7)).toFixed(2),
@@ -52,6 +61,28 @@ export const SkinAtmosphereLayer: React.FC<SkinAtmosphereLayerProps> = ({
         />
       )}
 
+      {/* Gothic Velvet Diamond Lattice */}
+      {themeStyle === 'gothic' && (
+        <div
+          className="absolute inset-0 opacity-20"
+          style={{
+            backgroundImage:
+              'repeating-linear-gradient(45deg, rgba(192,132,252,0.14) 0px, rgba(192,132,252,0.14) 1px, transparent 1px, transparent 28px), repeating-linear-gradient(-45deg, rgba(225,29,72,0.12) 0px, rgba(225,29,72,0.12) 1px, transparent 1px, transparent 28px)',
+          }}
+        />
+      )}
+
+      {/* Crimson Phantom Diagonal Stripes */}
+      {themeStyle === 'crimson' && (
+        <div
+          className="absolute inset-0 opacity-18"
+          style={{
+            backgroundImage:
+              'repeating-linear-gradient(-32deg, rgba(239,68,68,0.18) 0px, rgba(239,68,68,0.18) 2px, transparent 2px, transparent 36px)',
+          }}
+        />
+      )}
+
       {/* Retro 8-Bit Scanline + Pixel Grid */}
       {themeStyle === 'pixel' && (
         <div
@@ -76,7 +107,7 @@ export const SkinAtmosphereLayer: React.FC<SkinAtmosphereLayerProps> = ({
         />
       )}
 
-      {/* Animated falling / rising ambient motes (respects prefers-reduced-motion via index.css or CSS media) */}
+      {/* Animated falling / rising ambient motes (respects prefers-reduced-motion) */}
       {themeStyle === 'sakura' &&
         particles.map((p) => (
           <span
@@ -107,17 +138,55 @@ export const SkinAtmosphereLayer: React.FC<SkinAtmosphereLayerProps> = ({
           />
         ))}
 
-      {themeStyle === 'ocean' &&
+      {(themeStyle === 'ocean' || themeStyle === 'citrus') &&
         particles.map((p) => (
           <span
             key={p.id}
-            className="absolute bottom-[-24px] rounded-full border border-teal-200/70 bg-teal-300/15 motion-reduce:hidden"
+            className={`absolute bottom-[-24px] rounded-full border motion-reduce:hidden ${
+              themeStyle === 'citrus'
+                ? 'border-lime-200/70 bg-lime-300/15'
+                : 'border-teal-200/70 bg-teal-300/15'
+            }`}
             style={{
               left: `${p.leftPct}%`,
               width: `${p.sizePx + 2}px`,
               height: `${p.sizePx + 2}px`,
               opacity: p.opacity,
               animation: `skinRiseUp ${p.durationSec}s ease-in ${p.delaySec}s infinite`,
+            }}
+          />
+        ))}
+
+      {(themeStyle === 'matcha' || themeStyle === 'sunset') &&
+        particles.map((p) => (
+          <span
+            key={p.id}
+            className={`absolute bottom-[-20px] rounded-full motion-reduce:hidden ${
+              themeStyle === 'matcha'
+                ? 'bg-emerald-300 shadow-[0_0_10px_rgba(52,211,153,0.75)]'
+                : 'bg-orange-300 shadow-[0_0_10px_rgba(251,146,60,0.85)]'
+            }`}
+            style={{
+              left: `${p.leftPct}%`,
+              width: `${Math.max(4, p.sizePx - 2)}px`,
+              height: `${Math.max(4, p.sizePx - 2)}px`,
+              opacity: p.opacity + 0.1,
+              animation: `skinRiseUp ${p.durationSec}s ease-in ${p.delaySec}s infinite`,
+            }}
+          />
+        ))}
+
+      {themeStyle === 'galaxy' &&
+        particles.map((p) => (
+          <span
+            key={p.id}
+            className="absolute rounded-full bg-indigo-200 shadow-[0_0_10px_rgba(165,180,252,0.8)] motion-reduce:hidden"
+            style={{
+              left: `${p.leftPct}%`,
+              top: `${p.topPct}%`,
+              width: `${Math.max(3, p.sizePx - 3)}px`,
+              height: `${Math.max(3, p.sizePx - 3)}px`,
+              opacity: p.opacity + 0.15,
             }}
           />
         ))}

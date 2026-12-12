@@ -30,6 +30,8 @@ import {
   Mic2,
   Clock,
   ArrowUpDown,
+  Star,
+  Copy,
 } from 'lucide-react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import type {
@@ -118,6 +120,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { HalfCdCarousel, type HalfCdSongItem } from './components/HalfCdCarousel';
 import { DifficultyDiamonds } from './components/DifficultyDiamonds';
 import { SkinAtmosphereLayer } from './components/SkinAtmosphereLayer';
+import { SkinPickerModal, type ManageableSkinEntry } from './components/SkinPickerModal';
 import {
   API_BASE_STORAGE_KEY,
   DEFAULT_BACKEND_URL,
@@ -132,6 +135,7 @@ const RESULTS_STORAGE_KEY = 'beatstage_results_v1';
 const MODS_STORAGE_KEY = 'beatstage_mods_v1';
 const WALLET_STORAGE_KEY = 'osega_wallet_v1';
 const CUSTOM_SKINS_STORAGE_KEY = 'osega_custom_skins_v1';
+const FAVORITE_SKINS_STORAGE_KEY = 'osega_favorite_skins_v1';
 
 interface SkinWallet {
   coins: number;
@@ -504,7 +508,17 @@ function BeatStageApp() {
   const [skinShopNotice, setSkinShopNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
-  const [skinFilter, setSkinFilter] = useState<'all' | 'owned' | 'community'>('all');
+  const [skinFilter, setSkinFilter] = useState<'all' | 'owned' | 'favorites' | 'community'>('all');
+  const [skinManagerQuery, setSkinManagerQuery] = useState('');
+  const [skinPickerOpen, setSkinPickerOpen] = useState(false);
+  const [favoriteSkinIds, setFavoriteSkinIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(FAVORITE_SKINS_STORAGE_KEY);
+      return saved ? (JSON.parse(saved) as string[]) : ['sekai-classic'];
+    } catch {
+      return ['sekai-classic'];
+    }
+  });
   const [workshopOpen, setWorkshopOpen] = useState(false);
   const [editingSkin, setEditingSkin] = useState<CustomSkinDoc | null>(null);
 
@@ -603,6 +617,14 @@ function BeatStageApp() {
     }
   }, [localCustomSkins]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(FAVORITE_SKINS_STORAGE_KEY, JSON.stringify(favoriteSkinIds));
+    } catch {
+      // ignore
+    }
+  }, [favoriteSkinIds]);
+
   const loadCommunitySkins = async () => {
     try {
       setLoadingCommunitySkins(true);
@@ -680,6 +702,74 @@ function BeatStageApp() {
     }
     return Array.from(allMap.values()).filter((s) => isSkinOwned(s as NoteSkinConfig & { authorId?: string }));
   }, [localCustomSkins, communitySkins, wallet.ownedSkinIds, user]);
+
+  const manageableSkins: ManageableSkinEntry[] = React.useMemo(() => {
+    const map = new Map<string, ManageableSkinEntry>();
+    for (const s of NOTE_SKINS) {
+      map.set(s.id, {
+        skin: s,
+        isCommunity: false,
+        isCustom: false,
+        owned: isSkinOwned(s),
+      });
+    }
+    for (const s of localCustomSkins) {
+      map.set(s.id, {
+        skin: s,
+        isCommunity: false,
+        isCustom: true,
+        owned: true,
+      });
+    }
+    for (const s of communitySkins) {
+      if (!map.has(s.id)) {
+        map.set(s.id, {
+          skin: s,
+          isCommunity: true,
+          isCustom: true,
+          owned: isSkinOwned(s),
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [localCustomSkins, communitySkins, wallet.ownedSkinIds, user]);
+
+  const toggleFavoriteSkin = (skinId: string) => {
+    setFavoriteSkinIds((prev) =>
+      prev.includes(skinId) ? prev.filter((id) => id !== skinId) : [skinId, ...prev]
+    );
+  };
+
+  const openWorkshopFromTemplate = (template?: NoteSkinConfig | CustomSkinDoc) => {
+    if (!template) {
+      setEditingSkin(null);
+      setWorkshopOpen(true);
+      return;
+    }
+    const copyId = `skin_${Date.now().toString(36)}`;
+    const cloned: CustomSkinDoc = {
+      id: copyId,
+      name: `${template.name} 改`,
+      description: template.description || '基於主題皮膚微調',
+      price: 0,
+      themeStyle: template.themeStyle || 'custom',
+      bgMode: template.bgMode || 'follow_song',
+      assets: { ...(template.assets || {}) },
+      uiTheme:
+        'uiTheme' in template && template.uiTheme
+          ? { ...template.uiTheme }
+          : { ...getSkinUiTheme(template) },
+      sekai: { ...template.sekai },
+      osu: {
+        comboColors: [...template.osu.comboColors],
+        ringBorder: template.osu.ringBorder,
+        sliderTrack: template.osu.sliderTrack,
+      },
+      isPublic: false,
+    };
+    setEditingSkin(cloned);
+    setWorkshopOpen(true);
+  };
 
   const stopPreview = () => {
     if (previewAudioRef.current) {
@@ -1895,13 +1985,6 @@ function BeatStageApp() {
     }
   };
 
-  const cycleOwnedSkinQuick = () => {
-    const pool = ownedSkinsList.length > 0 ? ownedSkinsList : NOTE_SKINS.slice(0, 3);
-    const idx = pool.findIndex((s) => s.id === mods.skinId);
-    const next = pool[(idx + 1) % pool.length];
-    setMods((m) => ({ ...m, skinId: next.id }));
-  };
-
   const quickSearchPresets =
     engine === 'sekai'
       ? ['初音未來', '宵崎奏', '曉山瑞希', '千本桜', '天ノ弱', 'アイドル']
@@ -2031,7 +2114,23 @@ function BeatStageApp() {
             </button>
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSkinPickerOpen(true)}
+              style={{
+                borderColor: `${activeSkinUi.accentPrimary}50`,
+                backgroundColor: `${activeSkinUi.accentPrimary}18`,
+              }}
+              className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl border hover:bg-white/10 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              title="快速切換與管理多皮膚"
+            >
+              <Palette className="w-3.5 h-3.5 shrink-0" style={{ color: activeSkinUi.accentPrimary }} />
+              <span className="hidden sm:inline max-w-[96px] truncate">
+                {activeSkinConfig.name.split(' ')[0]}
+              </span>
+              <span className="sm:hidden">皮膚</span>
+            </button>
             <button
               type="button"
               onClick={() => setActiveTab('settings')}
@@ -2366,7 +2465,107 @@ function BeatStageApp() {
               </div>
             )}
 
-            {/* Theme Skin Shop */}
+            {/* Active Skin & Quick Switcher Strip */}
+            <div
+              style={{
+                background: activeSkinUi.bgGradient,
+                borderColor: activeSkinUi.accentPrimary,
+                borderRadius: activeSkinUi.radiusCard,
+              }}
+              className="border p-4 sm:p-5 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    目前套用中皮膚
+                  </div>
+                  <div className="font-display text-lg font-black text-white truncate">
+                    {activeSkinConfig.name}
+                  </div>
+                  <p className="text-xs text-slate-300/80 line-clamp-1">
+                    {activeSkinConfig.description}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openWorkshopFromTemplate(activeSkinConfig)}
+                    className="native-tap h-9 px-3 rounded-[10px] bg-white/[0.08] hover:bg-white/15 border border-white/10 text-xs font-semibold text-white flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    複製微調
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSkinPickerOpen(true)}
+                    style={{
+                      backgroundColor: activeSkinUi.accentPrimary,
+                      color: activeSkinUi.accentOnPrimary,
+                    }}
+                    className="native-tap h-9 px-3 rounded-[10px] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Palette className="w-3.5 h-3.5" />
+                    快速總覽
+                  </button>
+                </div>
+              </div>
+
+              {/* One-tap horizontal rail of owned & favorited skins */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                  <span>已擁有皮膚快選（{ownedSkinsList.length} 款可即時切換）</span>
+                  <span>左右滑動挑選</span>
+                </div>
+                <div className="flex flex-nowrap items-center gap-2 overflow-x-auto no-scrollbar touch-pan-x pb-0.5">
+                  {[...ownedSkinsList]
+                    .sort((a, b) => {
+                      const aFav = favoriteSkinIds.includes(a.id) ? 1 : 0;
+                      const bFav = favoriteSkinIds.includes(b.id) ? 1 : 0;
+                      return bFav - aFav;
+                    })
+                    .map((sk) => {
+                      const isSel = mods.skinId === sk.id;
+                      const isFav = favoriteSkinIds.includes(sk.id);
+                      const skUi = getSkinUiTheme(sk);
+                      return (
+                        <button
+                          key={sk.id}
+                          type="button"
+                          onClick={() => handleBuyOrEquipSkin(sk, false)}
+                          style={{
+                            backgroundColor: isSel ? `${skUi.accentPrimary}28` : 'rgba(0,0,0,0.35)',
+                            borderColor: isSel ? skUi.accentPrimary : 'rgba(255,255,255,0.1)',
+                          }}
+                          className="native-tap shrink-0 px-3 py-2 rounded-[12px] border flex items-center gap-2 text-left transition-colors"
+                        >
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <span
+                              className="w-2.5 h-4 rounded-[3px]"
+                              style={{ backgroundColor: sk.sekai.tapFill }}
+                            />
+                            <span
+                              className="w-2.5 h-4 rounded-[3px]"
+                              style={{ backgroundColor: sk.sekai.critFill }}
+                            />
+                            <span
+                              className="w-2.5 h-4 rounded-[3px]"
+                              style={{ backgroundColor: sk.sekai.flickFill }}
+                            />
+                          </div>
+                          <span className="text-xs font-bold text-white whitespace-nowrap">
+                            {sk.name}
+                          </span>
+                          {isFav && (
+                            <Star className="w-3 h-3 text-amber-400 fill-amber-400 shrink-0" />
+                          )}
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+            </div>
+
+            {/* Theme Skin Shop & Multi-Skin Manager */}
             <div
               style={{
                 backgroundColor: activeSkinUi.surfaceBg,
@@ -2379,17 +2578,18 @@ function BeatStageApp() {
                 <div>
                   <div className="text-sm font-bold text-white flex items-center gap-1.5">
                     <ShoppingBag className="w-4 h-4 text-amber-400" />
-                    主題皮膚商店 & 玩家工坊市集
+                    多皮膚管理庫與造型商店（共 {manageableSkins.length} 款）
                   </div>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    打完任意曲目即可賺取金幣購買主題皮膚，也能在皮膚工坊親手繪製或匯入圖片上架！
+                    點擊星號可收藏常用皮膚，打完任意曲目賺取金幣解鎖，也可在工坊自製或以現有造型微調！
                   </p>
                 </div>
-                <div className="flex items-center gap-1 p-0.5 bg-white/[0.06] rounded-[11px]">
+                <div className="flex flex-wrap items-center gap-1 p-0.5 bg-white/[0.06] rounded-[11px]">
                   {(
                     [
                       ['all', '全部造型'],
                       ['owned', '已擁有'],
+                      ['favorites', `最愛 (${favoriteSkinIds.length})`],
                       ['community', '玩家市集'],
                     ] as const
                   ).map(([id, label]) => (
@@ -2409,95 +2609,182 @@ function BeatStageApp() {
                 </div>
               </div>
 
+              {/* Search Bar for Skin Manager */}
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={skinManagerQuery}
+                  onChange={(e) => setSkinManagerQuery(e.target.value)}
+                  placeholder="搜尋官方主題、玩家自製皮膚名稱或特色..."
+                  className="w-full h-9 pl-8 pr-8 rounded-[10px] bg-black/30 border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-white/30"
+                />
+                {skinManagerQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSkinManagerQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1"
+                    aria-label="清除搜尋"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
               {/* Built-in Theme Skins */}
               {skinFilter !== 'community' && (
                 <div className="space-y-2">
-                  <div className="text-xs font-semibold text-slate-400">官方主題系列皮膚</div>
+                  <div className="text-xs font-semibold text-slate-400">
+                    官方主題系列皮膚（{NOTE_SKINS.length} 款風格）
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {NOTE_SKINS.filter((sk) =>
-                      skinFilter === 'owned' ? isSkinOwned(sk) : true
-                    ).map((sk) => {
+                    {NOTE_SKINS.filter((sk) => {
+                      if (skinFilter === 'owned' && !isSkinOwned(sk)) return false;
+                      if (skinFilter === 'favorites' && !favoriteSkinIds.includes(sk.id)) return false;
+                      const q = skinManagerQuery.trim().toLowerCase();
+                      if (q) {
+                        return (
+                          sk.name.toLowerCase().includes(q) ||
+                          sk.description.toLowerCase().includes(q) ||
+                          sk.themeStyle.toLowerCase().includes(q)
+                        );
+                      }
+                      return true;
+                    }).map((sk) => {
                       const owned = isSkinOwned(sk);
                       const selected = mods.skinId === sk.id;
+                      const isFav = favoriteSkinIds.includes(sk.id);
+                      const skUi = getSkinUiTheme(sk);
                       return (
                         <div
                           key={sk.id}
+                          style={{
+                            background: skUi.bgGradient,
+                            borderColor: selected ? skUi.accentPrimary : skUi.borderColor,
+                          }}
                           className={`p-3.5 rounded-[16px] border transition-colors flex flex-col justify-between gap-3 ${
-                            selected
-                              ? 'bg-teal-500/15 border-teal-400/70 text-white'
-                              : 'bg-white/[0.03] border-white/[0.07] text-slate-300'
+                            selected ? 'ring-1 ring-white/40 text-white shadow-lg' : 'text-slate-200'
                           }`}
                         >
-                          <div className="space-y-1.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-sm font-bold flex items-center gap-1.5">
+                          <div className="space-y-2">
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="text-sm font-bold flex items-center gap-1.5 min-w-0">
                                 {sk.themeStyle === 'christmas' && (
                                   <Snowflake className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                                 )}
                                 {sk.themeStyle === 'sakura' && (
                                   <Sparkles className="w-3.5 h-3.5 text-pink-300 shrink-0" />
                                 )}
-                                {sk.name}
+                                <span className="truncate">{sk.name}</span>
                               </span>
-                              <div className="flex items-center gap-1 shrink-0">
-                                <span
-                                  className="w-3.5 h-3.5 rounded-sm border border-white/20"
-                                  style={{ backgroundColor: sk.sekai.tapFill }}
+                              <button
+                                type="button"
+                                onClick={() => toggleFavoriteSkin(sk.id)}
+                                className="native-tap w-7 h-7 rounded-[8px] bg-black/35 hover:bg-black/55 flex items-center justify-center shrink-0"
+                                title={isFav ? '取消最愛' : '加入最愛'}
+                                aria-label={isFav ? '取消最愛' : '加入最愛'}
+                              >
+                                <Star
+                                  className={`w-3.5 h-3.5 ${
+                                    isFav ? 'text-amber-400 fill-amber-400' : 'text-slate-400'
+                                  }`}
                                 />
-                                <span
-                                  className="w-3.5 h-3.5 rounded-sm border border-white/20"
-                                  style={{ backgroundColor: sk.sekai.critFill }}
-                                />
-                                <span
-                                  className="w-3.5 h-3.5 rounded-sm border border-white/20"
-                                  style={{ backgroundColor: sk.sekai.flickFill }}
-                                />
-                                <span
-                                  className="w-3.5 h-3.5 rounded-sm border border-white/20"
-                                  style={{ backgroundColor: sk.sekai.slideFill }}
-                                />
-                              </div>
+                              </button>
                             </div>
-                            <div className="text-xs text-slate-400 leading-relaxed">
+
+                            {/* 4-Note Color & Shape Preview Strip */}
+                            <div className="grid grid-cols-4 gap-1.5 bg-black/45 border border-white/10 rounded-[10px] p-1.5">
+                              {(
+                                [
+                                  ['TAP', sk.sekai.tapFill],
+                                  ['CRIT', sk.sekai.critFill],
+                                  ['FLICK', sk.sekai.flickFill],
+                                  ['SLIDE', sk.sekai.slideFill],
+                                ] as const
+                              ).map(([lbl, fill]) => (
+                                <div key={lbl} className="flex flex-col items-center gap-0.5">
+                                  <span
+                                    className="h-2.5 w-full border border-white/75"
+                                    style={{
+                                      backgroundColor: fill,
+                                      borderRadius:
+                                        sk.themeStyle === 'pixel'
+                                          ? '2px'
+                                          : sk.themeStyle === 'ocean' || sk.themeStyle === 'citrus'
+                                            ? '999px'
+                                            : sk.themeStyle === 'cyber' ||
+                                                sk.themeStyle === 'gothic' ||
+                                                sk.themeStyle === 'crimson'
+                                              ? '3px'
+                                              : '5px',
+                                    }}
+                                  />
+                                  <span className="text-[9px] font-mono-num text-slate-400 leading-none">
+                                    {lbl}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+
+                            <div className="text-xs text-slate-300/80 leading-relaxed line-clamp-2">
                               {sk.description}
                             </div>
                           </div>
 
-                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.08]">
                             <span className="text-xs font-mono-num text-amber-300">
                               {sk.price === 0
-                                ? '免費初始皮膚'
+                                ? '免費皮膚'
                                 : owned
-                                  ? '已購買擁有'
+                                  ? '已擁有'
                                   : `${sk.price} 金幣`}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => handleBuyOrEquipSkin(sk, false)}
-                              className={`native-tap h-9 px-3 rounded-[10px] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap ${
-                                selected
-                                  ? 'bg-teal-400 text-slate-950'
-                                  : owned
-                                    ? 'bg-white/10 hover:bg-white/20 text-white'
-                                    : wallet.coins >= sk.price
-                                      ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
-                                      : 'bg-white/5 text-slate-400'
-                              }`}
-                            >
-                              {selected ? (
-                                <>
-                                  <Check className="w-3.5 h-3.5" />
-                                  使用中
-                                </>
-                              ) : owned ? (
-                                '套用皮膚'
-                              ) : (
-                                <>
-                                  <Lock className="w-3.5 h-3.5" />
-                                  購買解鎖
-                                </>
-                              )}
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openWorkshopFromTemplate(sk)}
+                                className="native-tap h-9 w-9 rounded-[10px] bg-black/35 hover:bg-black/55 border border-white/10 flex items-center justify-center text-slate-300"
+                                title="以此造型為底稿在工坊自製"
+                                aria-label="複製微調"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleBuyOrEquipSkin(sk, false)}
+                                style={
+                                  selected
+                                    ? {
+                                        backgroundColor: skUi.accentPrimary,
+                                        color: skUi.accentOnPrimary,
+                                      }
+                                    : undefined
+                                }
+                                className={`native-tap h-9 px-3 rounded-[10px] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap ${
+                                  selected
+                                    ? ''
+                                    : owned
+                                      ? 'bg-white/15 hover:bg-white/25 text-white'
+                                      : wallet.coins >= sk.price
+                                        ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                                        : 'bg-white/5 text-slate-400'
+                                }`}
+                              >
+                                {selected ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5" />
+                                    使用中
+                                  </>
+                                ) : owned ? (
+                                  '套用皮膚'
+                                ) : (
+                                  <>
+                                    <Lock className="w-3.5 h-3.5" />
+                                    購買解鎖
+                                  </>
+                                )}
+                              </button>
+                            </div>
                           </div>
                         </div>
                       );
@@ -2532,9 +2819,18 @@ function BeatStageApp() {
                   for (const s of communitySkins) {
                     merged.set(s.id, { skin: s, isCommunity: true });
                   }
+                  const q = skinManagerQuery.trim().toLowerCase();
                   const list = Array.from(merged.values()).filter(({ skin, isCommunity }) => {
-                    if (skinFilter === 'owned') return isSkinOwned(skin);
-                    if (skinFilter === 'community') return isCommunity;
+                    if (skinFilter === 'owned' && !isSkinOwned(skin)) return false;
+                    if (skinFilter === 'favorites' && !favoriteSkinIds.includes(skin.id)) return false;
+                    if (skinFilter === 'community' && !isCommunity) return false;
+                    if (q) {
+                      return (
+                        skin.name.toLowerCase().includes(q) ||
+                        (skin.description || '').toLowerCase().includes(q) ||
+                        (skin.authorName || '').toLowerCase().includes(q)
+                      );
+                    }
                     return true;
                   });
 
@@ -2542,7 +2838,7 @@ function BeatStageApp() {
                     return (
                       <div className="rounded-[16px] bg-white/[0.02] border border-dashed border-white/10 p-6 text-center space-y-2">
                         <div className="text-xs text-slate-400">
-                          目前尚未建立或載入玩家自製皮膚
+                          目前尚未建立或符合搜尋條件的玩家自製皮膚
                         </div>
                         <button
                           type="button"
@@ -2563,6 +2859,7 @@ function BeatStageApp() {
                       {list.map(({ skin, isCommunity }) => {
                         const owned = isSkinOwned(skin);
                         const selected = mods.skinId === skin.id;
+                        const isFav = favoriteSkinIds.includes(skin.id);
                         const isAuthor =
                           !isCommunity || (user && skin.authorId === user.uid);
                         return (
@@ -2586,9 +2883,23 @@ function BeatStageApp() {
                                       : ''}
                                   </div>
                                 </div>
-                                <span className="text-xs font-mono-num font-bold text-amber-300 shrink-0">
-                                  {skin.price === 0 ? '免費' : `${skin.price} 金幣`}
-                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span className="text-xs font-mono-num font-bold text-amber-300">
+                                    {skin.price === 0 ? '免費' : `${skin.price} 金幣`}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleFavoriteSkin(skin.id)}
+                                    className="native-tap w-7 h-7 rounded-[8px] bg-black/35 hover:bg-black/55 flex items-center justify-center"
+                                    title={isFav ? '取消最愛' : '加入最愛'}
+                                  >
+                                    <Star
+                                      className={`w-3.5 h-3.5 ${
+                                        isFav ? 'text-amber-400 fill-amber-400' : 'text-slate-400'
+                                      }`}
+                                    />
+                                  </button>
+                                </div>
                               </div>
 
                               {/* Miniature custom asset strip */}
@@ -3480,7 +3791,7 @@ function BeatStageApp() {
                   </button>
                   <button
                     type="button"
-                    onClick={cycleOwnedSkinQuick}
+                    onClick={() => setSkinPickerOpen(true)}
                     className="native-tap h-8 rounded-[10px] text-[11px] font-semibold border bg-white/[0.045] border-white/[0.07] text-slate-200 truncate px-2 whitespace-nowrap"
                   >
                     皮膚：{activeSkinConfig.name.split(' ')[0]}
@@ -3640,9 +3951,9 @@ function BeatStageApp() {
                 clearRecords={clearRecords}
                 history={history}
                 skinUi={activeSkinUi}
-                ownedSkins={ownedSkinsList}
                 mods={mods}
                 onUpdateMods={setMods}
+                onOpenSkinPicker={() => setSkinPickerOpen(true)}
                 launching={launching}
                 launchingEditor={launchingEditor}
                 launchError={launchError}
@@ -3794,6 +4105,21 @@ function BeatStageApp() {
           }}
         />
       )}
+
+      {/* Quick Multi-Skin Switcher & Manager Modal */}
+      <SkinPickerModal
+        open={skinPickerOpen}
+        skins={manageableSkins}
+        activeSkinId={mods.skinId}
+        favoriteIds={favoriteSkinIds}
+        coins={wallet.coins}
+        skinUi={activeSkinUi}
+        onClose={() => setSkinPickerOpen(false)}
+        onSelectOrBuy={handleBuyOrEquipSkin}
+        onToggleFavorite={toggleFavoriteSkin}
+        onOpenWorkshop={openWorkshopFromTemplate}
+        onGoToShop={() => setActiveTab('settings')}
+      />
     </div>
   );
 }
@@ -3819,9 +4145,9 @@ interface DetailPanelProps {
   clearRecords: ClearRecordsMap;
   history: PlayResult[];
   skinUi: SkinUiTheme;
-  ownedSkins: NoteSkinConfig[];
   mods: GameMods;
   onUpdateMods: React.Dispatch<React.SetStateAction<GameMods>>;
+  onOpenSkinPicker: () => void;
   launching: boolean;
   launchingEditor: boolean;
   launchError: string;
@@ -3864,9 +4190,9 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
   clearRecords,
   history,
   skinUi,
-  ownedSkins,
   mods,
   onUpdateMods,
+  onOpenSkinPicker,
   launching,
   launchingEditor,
   launchError,
@@ -3879,12 +4205,6 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
   useProxy = true,
 }) => {
   const activeSkin = getSkinConfig(mods.skinId);
-  const cycleOwnedSkin = () => {
-    const pool = ownedSkins.length > 0 ? ownedSkins : NOTE_SKINS.slice(0, 3);
-    const idx = pool.findIndex((s) => s.id === mods.skinId);
-    const next = pool[(idx + 1) % pool.length];
-    onUpdateMods((m) => ({ ...m, skinId: next.id }));
-  };
 
   if (engine === 'osu') {
     if (!selectedOsuSet) {
@@ -4060,7 +4380,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
             </button>
             <button
               type="button"
-              onClick={cycleOwnedSkin}
+              onClick={onOpenSkinPicker}
               style={{ borderRadius: skinUi.radiusButton }}
               className="native-tap h-10 compact-landscape:h-8 text-xs compact-landscape:text-[11px] font-semibold border bg-white/[0.04] border-white/[0.07] text-slate-200 truncate px-2 whitespace-nowrap"
             >
@@ -4359,7 +4679,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
           </button>
           <button
             type="button"
-            onClick={cycleOwnedSkin}
+            onClick={onOpenSkinPicker}
             style={{ borderRadius: skinUi.radiusButton }}
             className="native-tap h-10 compact-landscape:h-8 text-xs compact-landscape:text-[11px] font-semibold border bg-white/[0.04] border-white/[0.07] text-slate-200 truncate px-2 whitespace-nowrap"
           >

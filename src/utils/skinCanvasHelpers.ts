@@ -199,6 +199,125 @@ export function renderAmbientThemeAtmosphere(
     bgTint.addColorStop(1, 'rgba(9, 11, 22, 0.16)');
     ctx.fillStyle = bgTint;
     ctx.fillRect(0, 0, w, h);
+  } else if (theme === 'matcha') {
+    const bgTint = ctx.createLinearGradient(0, 0, 0, h);
+    bgTint.addColorStop(0, 'rgba(6, 40, 26, 0.24)');
+    bgTint.addColorStop(1, 'rgba(14, 28, 12, 0.16)');
+    ctx.fillStyle = bgTint;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.save();
+    for (const p of particles) {
+      p.x = (p.x + Math.sin(p.rot * 1.4) * 0.018 * dt + 1) % 1;
+      p.y -= p.vy * 0.45 * dt;
+      p.rot += p.vRot * dt;
+      if (p.y < -0.05) {
+        p.y = 1.05;
+        p.x = Math.random();
+      }
+      const px = p.x * w;
+      const py = p.y * h;
+      const r = (2.2 + p.size * 2.6) * dpr;
+      ctx.globalAlpha = p.alpha * (0.45 + 0.4 * Math.sin(p.rot * 2));
+      ctx.fillStyle = p.hueIdx === 0 ? '#A7F3D0' : p.hueIdx === 1 ? '#FDE68A' : '#34D399';
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (theme === 'galaxy') {
+    const bgTint = ctx.createLinearGradient(0, 0, w, h);
+    bgTint.addColorStop(0, 'rgba(49, 46, 129, 0.22)');
+    bgTint.addColorStop(1, 'rgba(88, 28, 135, 0.20)');
+    ctx.fillStyle = bgTint;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.save();
+    for (const p of particles) {
+      p.rot += p.vRot * 1.5 * dt;
+      const px = p.x * w;
+      const py = p.y * h;
+      const r = (2.5 + p.size * 3.2) * dpr;
+      ctx.globalAlpha = p.alpha * (0.35 + 0.55 * Math.abs(Math.sin(p.rot)));
+      ctx.fillStyle = p.hueIdx === 0 ? '#C7D2FE' : p.hueIdx === 1 ? '#F5D0FE' : '#BAE6FD';
+      ctx.beginPath();
+      ctx.moveTo(px, py - r);
+      ctx.lineTo(px + r * 0.28, py - r * 0.28);
+      ctx.lineTo(px + r, py);
+      ctx.lineTo(px + r * 0.28, py + r * 0.28);
+      ctx.lineTo(px, py + r);
+      ctx.lineTo(px - r * 0.28, py + r * 0.28);
+      ctx.lineTo(px - r, py);
+      ctx.lineTo(px - r * 0.28, py - r * 0.28);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (theme === 'sunset') {
+    const bgTint = ctx.createLinearGradient(0, 0, 0, h);
+    bgTint.addColorStop(0, 'rgba(124, 45, 18, 0.20)');
+    bgTint.addColorStop(1, 'rgba(136, 19, 55, 0.22)');
+    ctx.fillStyle = bgTint;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.save();
+    for (const p of particles) {
+      p.x = (p.x + (p.vx * 1.2 + 0.015) * dt + 1) % 1;
+      p.y -= p.vy * 1.05 * dt;
+      p.rot += p.vRot * dt;
+      if (p.y < -0.05) {
+        p.y = 1.05;
+        p.x = Math.random();
+      }
+      const px = p.x * w;
+      const py = p.y * h;
+      const r = (2.0 + p.size * 2.5) * dpr;
+      ctx.globalAlpha = p.alpha * 0.72;
+      ctx.fillStyle = p.hueIdx === 0 ? '#FDBA74' : p.hueIdx === 1 ? '#FB7185' : '#FDE047';
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (theme === 'citrus') {
+    const bgTint = ctx.createLinearGradient(0, 0, 0, h);
+    bgTint.addColorStop(0, 'rgba(20, 83, 45, 0.16)');
+    bgTint.addColorStop(1, 'rgba(17, 94, 89, 0.18)');
+    ctx.fillStyle = bgTint;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.save();
+    for (const p of particles) {
+      p.x = (p.x + Math.sin(p.rot) * 0.015 * dt + 1) % 1;
+      p.y -= p.vy * 0.9 * dt;
+      p.rot += p.vRot * dt;
+      if (p.y < -0.05) {
+        p.y = 1.05;
+        p.x = Math.random();
+      }
+      const px = p.x * w;
+      const py = p.y * h;
+      const r = (2.4 + p.size * 3.0) * dpr;
+      ctx.globalAlpha = p.alpha * 0.55;
+      ctx.strokeStyle = p.hueIdx === 0 ? '#BEF264' : '#5EEAD4';
+      ctx.lineWidth = Math.max(1, dpr * 0.85);
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  } else if (theme === 'gothic') {
+    const bgTint = ctx.createLinearGradient(0, 0, 0, h);
+    bgTint.addColorStop(0, 'rgba(59, 7, 100, 0.22)');
+    bgTint.addColorStop(1, 'rgba(76, 5, 25, 0.22)');
+    ctx.fillStyle = bgTint;
+    ctx.fillRect(0, 0, w, h);
+  } else if (theme === 'crimson') {
+    const bgTint = ctx.createLinearGradient(0, 0, w, h);
+    bgTint.addColorStop(0, 'rgba(127, 29, 29, 0.20)');
+    bgTint.addColorStop(1, 'rgba(15, 23, 42, 0.16)');
+    ctx.fillStyle = bgTint;
+    ctx.fillRect(0, 0, w, h);
   }
 }
 
@@ -210,9 +329,9 @@ export function traceSekaiNotePath(
   w: number,
   h: number
 ) {
-  if (theme === 'cyber') {
+  if (theme === 'cyber' || theme === 'gothic' || theme === 'crimson') {
     // Chamfered hex/prism cut corners
-    const cut = Math.min(h * 0.42, w * 0.18);
+    const cut = Math.min(h * (theme === 'crimson' ? 0.5 : 0.42), w * 0.18);
     ctx.beginPath();
     ctx.moveTo(x + cut, y);
     ctx.lineTo(x + w - cut, y);
@@ -247,7 +366,7 @@ export function traceSekaiNotePath(
   }
 
   const r =
-    theme === 'ocean'
+    theme === 'ocean' || theme === 'citrus'
       ? Math.min(h * 0.48, w / 2)
       : theme === 'minimal'
         ? Math.min(h * 0.14, w / 2)

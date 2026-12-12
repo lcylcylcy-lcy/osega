@@ -1135,9 +1135,11 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
               ? 'rgba(220, 38, 38, 0.34)'
               : skin.themeStyle === 'sakura'
                 ? 'rgba(251, 113, 133, 0.34)'
-                : skin.themeStyle === 'ocean'
+                : skin.themeStyle === 'ocean' || skin.themeStyle === 'matcha'
                   ? 'rgba(20, 184, 166, 0.34)'
-                  : 'rgba(139, 92, 246, 0.34)'
+                  : skin.themeStyle === 'sunset' || skin.themeStyle === 'crimson'
+                    ? 'rgba(249, 115, 22, 0.34)'
+                    : 'rgba(139, 92, 246, 0.34)'
           );
           leftSpot.addColorStop(0.65, colorWithAlpha(skin.sekai.tapFill, 0.1));
           leftSpot.addColorStop(1, 'rgba(0, 0, 0, 0)');
@@ -1153,9 +1155,9 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
           const rightSpot = sctx.createLinearGradient(w, 0, cx, h * 0.9);
           rightSpot.addColorStop(
             0,
-            skin.themeStyle === 'christmas'
+            skin.themeStyle === 'christmas' || skin.themeStyle === 'citrus'
               ? 'rgba(22, 163, 74, 0.32)'
-              : skin.themeStyle === 'ocean'
+              : skin.themeStyle === 'ocean' || skin.themeStyle === 'galaxy'
                 ? 'rgba(56, 189, 248, 0.30)'
                 : 'rgba(236, 72, 153, 0.28)'
           );
@@ -1530,9 +1532,14 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
             ctx.strokeStyle = slotMaxAlpha > 0 ? '#FFFFFF' : 'rgba(250, 204, 21, 0.5)';
             ctx.lineWidth = Math.max(1.2, dpr);
             ctx.strokeRect(slotCx - sq, slotCy - sq * 0.75, sq * 2, sq * 1.5);
-          } else if (skin.themeStyle === 'ocean') {
+          } else if (skin.themeStyle === 'ocean' || skin.themeStyle === 'citrus') {
             const rad = Math.max(4, Math.min(dHalfW, dHalfH) * 0.72);
-            ctx.strokeStyle = slotMaxAlpha > 0 ? '#FFFFFF' : 'rgba(94, 234, 212, 0.45)';
+            ctx.strokeStyle =
+              slotMaxAlpha > 0
+                ? '#FFFFFF'
+                : skin.themeStyle === 'citrus'
+                  ? 'rgba(190, 242, 100, 0.48)'
+                  : 'rgba(94, 234, 212, 0.45)';
             ctx.lineWidth = Math.max(1.2, dpr);
             ctx.beginPath();
             ctx.arc(slotCx, slotCy, rad, 0, Math.PI * 2);
@@ -1560,7 +1567,9 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
                 ? 'rgba(255, 255, 255, 0.92)'
                 : skin.themeStyle === 'christmas'
                   ? 'rgba(253, 224, 71, 0.42)'
-                  : 'rgba(255, 255, 255, 0.24)';
+                  : skin.themeStyle === 'crimson'
+                    ? 'rgba(239, 68, 68, 0.55)'
+                    : 'rgba(255, 255, 255, 0.24)';
             ctx.lineWidth = Math.max(1.1, dpr * 0.9);
             ctx.beginPath();
             ctx.moveTo(slotCx, slotCy - dHalfH);
@@ -1570,8 +1579,13 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
             ctx.closePath();
             ctx.stroke();
 
-            if (skin.themeStyle === 'christmas') {
-              ctx.fillStyle = slotMaxAlpha > 0 ? '#FEF08A' : 'rgba(253, 224, 71, 0.36)';
+            if (skin.themeStyle === 'christmas' || skin.themeStyle === 'galaxy') {
+              ctx.fillStyle =
+                slotMaxAlpha > 0
+                  ? '#FEF08A'
+                  : skin.themeStyle === 'galaxy'
+                    ? 'rgba(165, 180, 252, 0.42)'
+                    : 'rgba(253, 224, 71, 0.36)';
               ctx.beginPath();
               ctx.moveTo(slotCx, slotCy - dHalfH * 0.65);
               ctx.lineTo(slotCx + dHalfW * 0.22, slotCy - dHalfH * 0.16);
@@ -1583,7 +1597,11 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
               ctx.lineTo(slotCx - dHalfW * 0.22, slotCy - dHalfH * 0.16);
               ctx.closePath();
               ctx.fill();
-            } else if (skin.themeStyle === 'cyber') {
+            } else if (
+              skin.themeStyle === 'cyber' ||
+              skin.themeStyle === 'gothic' ||
+              skin.themeStyle === 'crimson'
+            ) {
               ctx.beginPath();
               ctx.moveTo(slotCx, slotCy - dHalfH * 0.52);
               ctx.lineTo(slotCx + dHalfW * 0.52, slotCy);

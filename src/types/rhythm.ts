@@ -13,6 +13,12 @@ export type SkinThemeStyle =
   | 'cyber'
   | 'ocean'
   | 'pixel'
+  | 'matcha'
+  | 'galaxy'
+  | 'sunset'
+  | 'gothic'
+  | 'crimson'
+  | 'citrus'
   | 'custom';
 export type SkinBgMode = 'follow_song' | 'custom';
 
