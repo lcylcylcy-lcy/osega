@@ -1,6 +1,13 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
-@custom-variant wide (@media (min-width: 1024px), (orientation: landscape) and (min-width: 560px));
+@custom-variant wide {
+  @media (min-width: 1024px) {
+    @slot;
+  }
+  @media (orientation: landscape) and (min-width: 540px) {
+    @slot;
+  }
+}
 @custom-variant compact-landscape (@media (orientation: landscape) and (max-height: 540px));
 
 @layer base {

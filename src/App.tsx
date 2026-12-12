@@ -399,7 +399,7 @@ function BeatStageApp() {
   const isWideLayout = () =>
     typeof window !== 'undefined' &&
     (window.innerWidth >= 1024 ||
-      (window.innerWidth > window.innerHeight && window.innerWidth >= 560));
+      (window.innerWidth > window.innerHeight && window.innerWidth >= 540));
 
   useEffect(() => {
     const onResize = () => {
@@ -1469,7 +1469,7 @@ function BeatStageApp() {
             </span>
           </div>
 
-          <nav className="hidden wide:flex flex-1 min-w-0 justify-center items-center gap-3 lg:gap-6 text-xs lg:text-sm font-medium overflow-x-auto">
+          <nav className="hidden wide:flex flex-1 min-w-0 justify-start lg:justify-center items-center gap-3 lg:gap-6 text-xs lg:text-sm font-medium overflow-x-auto">
             <button
               type="button"
               onClick={() => {
@@ -2344,7 +2344,7 @@ function BeatStageApp() {
 
         {/* === INTERNET LIBRARY TAB === */}
         {activeTab === 'library' && (
-          <div className="grid grid-cols-1 wide:grid-cols-[minmax(280px,43%)_1fr] lg:grid-cols-[440px_1fr] gap-4 lg:gap-6 items-start">
+          <div className="grid grid-cols-1 wide:grid-cols-[minmax(260px,44%)_1fr] lg:grid-cols-[440px_1fr] gap-4 lg:gap-6 items-start">
             {/* Left Column: Search & Song List */}
             <section className="space-y-3 lg:space-y-4">
               {/* Mobile Portrait Engine Switcher */}
@@ -2488,7 +2488,7 @@ function BeatStageApp() {
               ) : engine === 'osu' ? (
                 <div
                   ref={songListRef}
-                  className="space-y-2.5 wide:max-h-[calc(100dvh-12.5rem)] wide:overflow-y-auto wide:pr-1 lg:max-h-[calc(100vh-295px)]"
+                  className="space-y-2.5 wide:max-h-[calc(100dvh-10.5rem)] wide:overflow-y-auto wide:pr-1 lg:max-h-[calc(100vh-295px)]"
                 >
                   {osuItems.map((set) => {
                     const active = selectedOsuSet?.id === set.id;
@@ -2551,7 +2551,7 @@ function BeatStageApp() {
               ) : (
                 <div
                   ref={songListRef}
-                  className="space-y-2.5 wide:max-h-[calc(100dvh-12.5rem)] wide:overflow-y-auto wide:pr-1 lg:max-h-[calc(100vh-295px)]"
+                  className="space-y-2.5 wide:max-h-[calc(100dvh-10.5rem)] wide:overflow-y-auto wide:pr-1 lg:max-h-[calc(100vh-295px)]"
                 >
                   {sonolusGroups.map((group) => {
                     const active = selectedSonolusGroup?.groupKey === group.groupKey;
@@ -2658,7 +2658,7 @@ function BeatStageApp() {
             </section>
 
             {/* Right Column: Desktop & Phone-Landscape Detail & Launch Panel */}
-            <aside className="hidden wide:block sticky top-3 lg:top-6 wide:max-h-[calc(100dvh-4.25rem)] wide:overflow-y-auto">
+            <aside className="hidden wide:block sticky top-3 lg:top-6 wide:max-h-[calc(100dvh-3.75rem)] wide:overflow-y-auto">
               <DetailPanel
                 engine={engine}
                 selectedOsuSet={selectedOsuSet}
