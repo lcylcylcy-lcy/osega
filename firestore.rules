@@ -1,0 +1,277 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'coins', 'ownedSkinIds', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && (!('coins' in data) || (data.coins is number && data.coins >= 0 && data.coins <= 9999999))
+        && (!('ownedSkinIds' in data) || (
+          data.ownedSkinIds is list
+          && data.ownedSkinIds.size() <= 200
+          && (data.ownedSkinIds.size() == 0 || data.ownedSkinIds[0] is string)
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSkinAssets(assets) {
+      return assets is map
+        && assets.keys().hasOnly(['tap', 'critical', 'flick', 'slide', 'background'])
+        && (!('tap' in assets) || (assets.tap is string && assets.tap.size() <= 160000))
+        && (!('critical' in assets) || (assets.critical is string && assets.critical.size() <= 160000))
+        && (!('flick' in assets) || (assets.flick is string && assets.flick.size() <= 160000))
+        && (!('slide' in assets) || (assets.slide is string && assets.slide.size() <= 160000))
+        && (!('background' in assets) || (assets.background is string && assets.background.size() <= 160000));
+    }
+
+    function isValidSkinSekaiColors(sekai) {
+      return sekai is map
+        && sekai.keys().hasAll([
+          'tapFill', 'tapBorder', 'tapGlow', 'critFill', 'critBorder',
+          'flickFill', 'flickBorder', 'slideFill', 'slideBorder',
+          'connectorNormal', 'connectorCrit', 'judgeLine', 'laneHighlight'
+        ])
+        && sekai.keys().hasOnly([
+          'tapFill', 'tapBorder', 'tapGlow', 'critFill', 'critBorder',
+          'flickFill', 'flickBorder', 'slideFill', 'slideBorder',
+          'connectorNormal', 'connectorCrit', 'judgeLine', 'laneHighlight'
+        ])
+        && sekai.tapFill is string && sekai.tapFill.size() <= 64
+        && sekai.tapBorder is string && sekai.tapBorder.size() <= 64
+        && sekai.tapGlow is string && sekai.tapGlow.size() <= 64
+        && sekai.critFill is string && sekai.critFill.size() <= 64
+        && sekai.critBorder is string && sekai.critBorder.size() <= 64
+        && sekai.flickFill is string && sekai.flickFill.size() <= 64
+        && sekai.flickBorder is string && sekai.flickBorder.size() <= 64
+        && sekai.slideFill is string && sekai.slideFill.size() <= 64
+        && sekai.slideBorder is string && sekai.slideBorder.size() <= 64
+        && sekai.connectorNormal is string && sekai.connectorNormal.size() <= 64
+        && sekai.connectorCrit is string && sekai.connectorCrit.size() <= 64
+        && sekai.judgeLine is string && sekai.judgeLine.size() <= 64
+        && sekai.laneHighlight is string && sekai.laneHighlight.size() <= 64;
+    }
+
+    function isValidSkinOsuColors(osu) {
+      return osu is map
+        && osu.keys().hasAll(['comboColors', 'ringBorder', 'sliderTrack'])
+        && osu.keys().hasOnly(['comboColors', 'ringBorder', 'sliderTrack'])
+        && osu.comboColors is list && osu.comboColors.size() >= 1 && osu.comboColors.size() <= 8
+        && osu.comboColors[0] is string && osu.comboColors[0].size() <= 64
+        && osu.ringBorder is string && osu.ringBorder.size() <= 64
+        && osu.sliderTrack is string && osu.sliderTrack.size() <= 64;
+    }
+
+    function isValidCommunitySkin(data, skinId) {
+      return data.keys().hasAll([
+          'id', 'authorId', 'authorName', 'name', 'description', 'price',
+          'themeStyle', 'bgMode', 'assets', 'sekai', 'osu',
+          'purchasesCount', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'authorId', 'authorName', 'name', 'description', 'price',
+          'themeStyle', 'bgMode', 'assets', 'sekai', 'osu',
+          'purchasesCount', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.id == skinId
+        && isValidId(data.id)
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.description is string && data.description.size() <= 240
+        && data.price is number && data.price >= 0 && data.price <= 5000
+        && data.themeStyle == 'custom'
+        && (data.bgMode == 'follow_song' || data.bgMode == 'custom')
+        && isValidSkinAssets(data.assets)
+        && isValidSkinSekaiColors(data.sekai)
+        && isValidSkinOsuColors(data.osu)
+        && data.purchasesCount is number && data.purchasesCount >= 0
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCommunityChart(data, chartId) {
+      return data.keys().hasAll([
+          'chartId', 'authorId', 'authorName', 'engine', 'title', 'artist',
+          'difficultyLabel', 'rating', 'bpm', 'coverUrl', 'audioSourceType',
+          'audioSourceUrl', 'notes', 'connectors', 'durationMs',
+          'playsCount', 'likesCount', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'chartId', 'authorId', 'authorName', 'engine', 'title', 'artist',
+          'difficultyLabel', 'rating', 'bpm', 'coverUrl', 'audioSourceType',
+          'audioSourceUrl', 'osuSetId', 'osuAudioFilename', 'notes', 'connectors',
+          'durationMs', 'playsCount', 'likesCount', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.chartId == chartId
+        && isValidId(data.chartId)
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
+        && (data.engine == 'sekai' || data.engine == 'osu')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 120
+        && data.difficultyLabel is string && data.difficultyLabel.size() >= 1 && data.difficultyLabel.size() <= 40
+        && data.rating is number && data.rating >= 1 && data.rating <= 99
+        && data.bpm is number && data.bpm >= 20 && data.bpm <= 999
+        && data.coverUrl is string && data.coverUrl.size() <= 512
+        && (data.audioSourceType == 'osu_set' || data.audioSourceType == 'sonolus_bgm' || data.audioSourceType == 'url')
+        && data.audioSourceUrl is string && data.audioSourceUrl.size() >= 1 && data.audioSourceUrl.size() <= 512
+        && (!('osuSetId' in data) || (data.osuSetId is string && data.osuSetId.size() <= 32))
+        && (!('osuAudioFilename' in data) || (data.osuAudioFilename is string && data.osuAudioFilename.size() <= 200))
+        && data.notes is list && data.notes.size() >= 1 && data.notes.size() <= 2500 && data.notes[0] is map
+        && data.connectors is list && data.connectors.size() <= 800
+        && (data.connectors.size() == 0 || data.connectors[0] is map)
+        && data.durationMs is number && data.durationMs >= 1000 && data.durationMs <= 1200000
+        && data.playsCount is number && data.playsCount >= 0
+        && data.likesCount is number && data.likesCount >= 0
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isSignedIn() && isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'coins', 'ownedSkinIds', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /community_skins/{skinId} {
+      allow get: if isValidId(skinId) && (
+        existing().isPublic == true ||
+        (isSignedIn() && existing().authorId == request.auth.uid)
+      );
+      allow list: if existing().isPublic == true;
+      allow create: if isSignedIn() && isVerifiedUser()
+        && isValidId(skinId)
+        && isValidCommunitySkin(incoming(), skinId)
+        && incoming().authorId == request.auth.uid
+        && incoming().purchasesCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isVerifiedUser()
+        && isValidId(skinId)
+        && isValidCommunitySkin(incoming(), skinId)
+        && incoming().id == existing().id
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().authorId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'price', 'bgMode', 'assets', 'sekai', 'osu', 'isPublic', 'updatedAt'
+            ]))
+          ||
+          (existing().isPublic == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['purchasesCount', 'updatedAt'])
+            && incoming().purchasesCount == existing().purchasesCount + 1)
+        );
+      allow delete: if isSignedIn() && isVerifiedUser()
+        && isValidId(skinId)
+        && existing().authorId == request.auth.uid;
+    }
+
+    match /community_charts/{chartId} {
+      allow get: if isValidId(chartId) && (
+        existing().isPublic == true ||
+        (isSignedIn() && existing().authorId == request.auth.uid)
+      );
+      allow list: if existing().isPublic == true;
+      allow create: if isSignedIn() && isVerifiedUser()
+        && isValidId(chartId)
+        && isValidCommunityChart(incoming(), chartId)
+        && incoming().authorId == request.auth.uid
+        && incoming().playsCount == 0
+        && incoming().likesCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn() && isVerifiedUser()
+        && isValidId(chartId)
+        && isValidCommunityChart(incoming(), chartId)
+        && incoming().chartId == existing().chartId
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().authorId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'artist', 'difficultyLabel', 'rating', 'bpm',
+              'notes', 'connectors', 'durationMs', 'isPublic', 'updatedAt'
+            ]))
+          ||
+          (existing().isPublic == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['playsCount', 'updatedAt'])
+            && incoming().playsCount == existing().playsCount + 1)
+          ||
+          (existing().isPublic == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
+            && (
+              (incoming().likesCount == existing().likesCount + 1
+                && existsAfter(/databases/$(database)/documents/community_charts/$(chartId)/likes/$(request.auth.uid)))
+              ||
+              (incoming().likesCount == existing().likesCount - 1
+                && !existsAfter(/databases/$(database)/documents/community_charts/$(chartId)/likes/$(request.auth.uid)))
+            ))
+        );
+      allow delete: if isSignedIn() && isVerifiedUser()
+        && isValidId(chartId)
+        && existing().authorId == request.auth.uid;
+
+      match /likes/{userId} {
+        allow get: if isValidId(chartId) && isValidId(userId)
+          && isSignedIn() && request.auth.uid == userId;
+        allow list: if isSignedIn() && existing().userId == request.auth.uid;
+        allow create: if isSignedIn() && isVerifiedUser()
+          && isValidId(chartId) && isValidId(userId)
+          && request.auth.uid == userId
+          && incoming().keys().hasAll(['userId', 'createdAt'])
+          && incoming().keys().hasOnly(['userId', 'createdAt'])
+          && incoming().userId == request.auth.uid
+          && incoming().createdAt == request.time
+          && get(/databases/$(database)/documents/community_charts/$(chartId)).data.isPublic == true;
+        allow delete: if isSignedIn() && isVerifiedUser()
+          && isValidId(chartId) && isValidId(userId)
+          && request.auth.uid == userId
+          && existing().userId == request.auth.uid;
+        allow update: if false;
+      }
+    }
+  }
+}

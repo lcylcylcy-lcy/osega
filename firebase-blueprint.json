@@ -1,0 +1,136 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Minimal public creator profile without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "coins": { "type": "number" },
+        "ownedSkinIds": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "CommunitySkin": {
+      "title": "CommunitySkin",
+      "description": "User-painted custom rhythm note skin and stage background published to the community shop.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 240 },
+        "price": { "type": "number" },
+        "themeStyle": { "type": "string", "enum": ["custom"] },
+        "bgMode": { "type": "string", "enum": ["follow_song", "custom"] },
+        "assets": { "type": "object" },
+        "sekai": { "type": "object" },
+        "osu": { "type": "object" },
+        "purchasesCount": { "type": "number" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "authorId",
+        "authorName",
+        "name",
+        "description",
+        "price",
+        "themeStyle",
+        "bgMode",
+        "assets",
+        "sekai",
+        "osu",
+        "purchasesCount",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CommunityChart": {
+      "title": "CommunityChart",
+      "description": "User-created rhythm chart linked to an internet song and shared with the community.",
+      "type": "object",
+      "properties": {
+        "chartId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "engine": { "type": "string", "enum": ["sekai", "osu"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "artist": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "difficultyLabel": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "rating": { "type": "number" },
+        "bpm": { "type": "number" },
+        "coverUrl": { "type": "string", "maxLength": 512 },
+        "audioSourceType": { "type": "string", "enum": ["osu_set", "sonolus_bgm", "url"] },
+        "audioSourceUrl": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "osuSetId": { "type": "string", "maxLength": 32 },
+        "osuAudioFilename": { "type": "string", "maxLength": 200 },
+        "notes": { "type": "array" },
+        "connectors": { "type": "array" },
+        "durationMs": { "type": "number" },
+        "playsCount": { "type": "number" },
+        "likesCount": { "type": "number" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "chartId",
+        "authorId",
+        "authorName",
+        "engine",
+        "title",
+        "artist",
+        "difficultyLabel",
+        "rating",
+        "bpm",
+        "coverUrl",
+        "audioSourceType",
+        "audioSourceUrl",
+        "notes",
+        "connectors",
+        "durationMs",
+        "playsCount",
+        "likesCount",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChartLike": {
+      "title": "ChartLike",
+      "description": "User like record on a community chart.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Creator display names and skin wallet without PII."
+    },
+    "/community_skins/{skinId}": {
+      "schema": { "$ref": "#/entities/CommunitySkin" },
+      "description": "Published custom painted note skins in the community skin shop."
+    },
+    "/community_charts/{chartId}": {
+      "schema": { "$ref": "#/entities/CommunityChart" },
+      "description": "Published custom beatmaps created with the live play-to-chart editor."
+    },
+    "/community_charts/{chartId}/likes/{userId}": {
+      "schema": { "$ref": "#/entities/ChartLike" },
+      "description": "Per-user likes on a community chart."
+    }
+  }
+}

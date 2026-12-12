@@ -1,0 +1,6 @@
+{
+  "name": "BeatStage Mobile — osu! & SEKAI",
+  "description": "Mobile-first rhythm game supporting live internet osu! beatmaps and Project Sekai (Sonolus) charts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
