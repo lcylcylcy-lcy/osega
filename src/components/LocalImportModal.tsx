@@ -105,9 +105,11 @@ export const LocalImportModal: React.FC<LocalImportModalProps> = ({
     setError('');
     const url = URL.createObjectURL(file);
     if (target === 'custom') {
+      if (customBgUrl.startsWith('blob:')) URL.revokeObjectURL(customBgUrl);
       setCustomBgFile(file);
       setCustomBgUrl(url);
     } else {
+      if (sekaiBgUrl.startsWith('blob:')) URL.revokeObjectURL(sekaiBgUrl);
       setSekaiBgFile(file);
       setSekaiBgUrl(url);
     }

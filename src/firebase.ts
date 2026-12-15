@@ -26,6 +26,7 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 import type { CommunityChartDoc, CustomSkinDoc } from './types/rhythm';
 import { FREE_STARTER_SKIN_IDS } from './utils/skins';
+import { compressDataUrlForCloud } from './utils/skinCanvasHelpers';
 
 const app = initializeApp(firebaseConfig);
 const firestoreSettings: FirestoreSettings & { useFetchStreams?: boolean } = {
@@ -39,6 +40,7 @@ export const db = initializeFirestore(
 );
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const OperationType = {
   CREATE: 'create',
@@ -84,7 +86,13 @@ export async function signInWithGoogleSafe(
       throw new Error('瀏覽器封鎖了 Google 登入彈窗，請允許彈出視窗後再試一次');
     }
     if (code === 'auth/unauthorized-domain') {
-      throw new Error('目前網域尚未加入 Firebase 授權名單，仍可離線在本機創作與遊玩');
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      throw new Error(
+        `目前網域（${host || '此網址'}）尚未加入 Firebase 授權名單，可至 Firebase Console 新增網域或先離線本機創作遊玩`
+      );
+    }
+    if (code === 'auth/operation-not-supported-in-this-environment') {
+      throw new Error('目前瀏覽器環境（如無痕或內嵌視窗）不支援 Google 彈窗登入，請改用獨立分頁開啟');
     }
     if (code === 'auth/network-request-failed') {
       throw new Error('網路連線異常，暫時無法完成 Google 登入');
@@ -259,26 +267,46 @@ export async function fetchCommunityCharts(maxCount = 40): Promise<CommunityChar
 export async function publishCommunityChart(
   payload: Omit<CommunityChartDoc, 'createdAt' | 'updatedAt' | 'playsCount' | 'likesCount'>
 ): Promise<void> {
-  const uid = auth.currentUser?.uid;
+  const currentUser = auth.currentUser;
+  const uid = currentUser?.uid;
   if (!uid) throw new Error('請先登入 Google 帳號才能上傳譜面至社群');
+  if (currentUser.emailVerified === false) {
+    throw new Error('此帳號信箱尚未驗證，請使用已驗證的 Google 帳號登入後再上傳');
+  }
 
-  const chartId = payload.chartId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const audioUrl = (payload.audioSourceUrl || '').trim().slice(0, 512);
+  if (!audioUrl) {
+    throw new Error('此曲目缺少雲端音訊網址，請改用「存至本機」或「匯出」儲存');
+  }
+
+  const rawCover = (payload.coverUrl || '').trim();
+  const safeCover =
+    rawCover.startsWith('data:') || rawCover.startsWith('blob:') || rawCover.length > 512
+      ? ''
+      : rawCover;
+
+  const chartId = (
+    payload.chartId || `chart_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+  )
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 128);
   const path = `community_charts/${chartId}`;
 
   // Programmatic boundary clamp matching firebase-blueprint.json & firestore.rules
   const sanitized = {
     chartId,
     authorId: uid,
-    authorName: (payload.authorName || 'Player').trim().slice(0, 60) || 'Player',
+    authorName:
+      (payload.authorName || currentUser.displayName || 'Player').trim().slice(0, 60) || 'Player',
     engine: payload.engine === 'osu' ? 'osu' : 'sekai',
     title: payload.title.trim().slice(0, 120) || 'Untitled Chart',
     artist: payload.artist.trim().slice(0, 120) || 'Unknown Artist',
     difficultyLabel: payload.difficultyLabel.trim().slice(0, 40) || 'CUSTOM',
     rating: Math.max(1, Math.min(99, Math.round(payload.rating || 20))),
     bpm: Math.max(20, Math.min(999, Math.round(payload.bpm || 120))),
-    coverUrl: (payload.coverUrl || '').slice(0, 512),
+    coverUrl: safeCover,
     audioSourceType: payload.audioSourceType,
-    audioSourceUrl: payload.audioSourceUrl.slice(0, 512),
+    audioSourceUrl: audioUrl,
     ...(payload.osuSetId ? { osuSetId: String(payload.osuSetId).slice(0, 32) } : {}),
     ...(payload.osuAudioFilename
       ? { osuAudioFilename: payload.osuAudioFilename.slice(0, 200) }
@@ -402,53 +430,118 @@ export async function fetchCommunitySkins(maxCount = 40): Promise<CustomSkinDoc[
 }
 
 export async function publishCommunitySkin(skin: CustomSkinDoc): Promise<CustomSkinDoc> {
-  const uid = auth.currentUser?.uid;
+  const currentUser = auth.currentUser;
+  const uid = currentUser?.uid;
   if (!uid) throw new Error('請先登入 Google 帳號才能上傳自製皮膚至商店');
+  if (currentUser.emailVerified === false) {
+    throw new Error('此帳號信箱尚未驗證，請使用已驗證的 Google 帳號登入後再上架');
+  }
 
-  const skinId = (skin.id || `skin_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
-  const path = `community_skins/${skinId}`;
-  const authorName =
-    (skin.authorName || auth.currentUser?.displayName || 'Player').trim().slice(0, 60) || 'Player';
+  let skinId = (skin.id || `skin_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  const rawAuthorName = (skin.authorName || '').trim();
+  const preferredName =
+    rawAuthorName && rawAuthorName !== '我 (本地創作)'
+      ? rawAuthorName
+      : currentUser.displayName || 'Player';
+  const authorName = preferredName.trim().slice(0, 60) || 'Player';
+
+  const [tapAsset, critAsset, flickAsset, slideAsset, bgAsset] = await Promise.all([
+    compressDataUrlForCloud(skin.assets.tap, 155000, false),
+    compressDataUrlForCloud(skin.assets.critical, 155000, false),
+    compressDataUrlForCloud(skin.assets.flick, 155000, false),
+    compressDataUrlForCloud(skin.assets.slide, 155000, false),
+    compressDataUrlForCloud(skin.assets.background, 155000, true),
+  ]);
 
   const cleanAssets: CustomSkinDoc['assets'] = {};
-  if (skin.assets.tap) cleanAssets.tap = skin.assets.tap.slice(0, 160000);
-  if (skin.assets.critical) cleanAssets.critical = skin.assets.critical.slice(0, 160000);
-  if (skin.assets.flick) cleanAssets.flick = skin.assets.flick.slice(0, 160000);
-  if (skin.assets.slide) cleanAssets.slide = skin.assets.slide.slice(0, 160000);
-  if (skin.assets.background) cleanAssets.background = skin.assets.background.slice(0, 160000);
+  if (tapAsset) cleanAssets.tap = tapAsset;
+  if (critAsset) cleanAssets.critical = critAsset;
+  if (flickAsset) cleanAssets.flick = flickAsset;
+  if (slideAsset) cleanAssets.slide = slideAsset;
+  if (bgAsset) cleanAssets.background = bgAsset;
 
-  const payload = {
-    id: skinId,
-    authorId: uid,
-    authorName,
+  const cleanSekai = {
+    tapFill: String(skin.sekai.tapFill || '#14E6D3').slice(0, 64),
+    tapBorder: String(skin.sekai.tapBorder || '#ECFEFF').slice(0, 64),
+    tapGlow: String(skin.sekai.tapGlow || 'rgba(20,230,211,0.55)').slice(0, 64),
+    critFill: String(skin.sekai.critFill || '#FACC15').slice(0, 64),
+    critBorder: String(skin.sekai.critBorder || '#FEF9C3').slice(0, 64),
+    flickFill: String(skin.sekai.flickFill || '#FF3E8A').slice(0, 64),
+    flickBorder: String(skin.sekai.flickBorder || '#FCE7F3').slice(0, 64),
+    slideFill: String(skin.sekai.slideFill || '#10B981').slice(0, 64),
+    slideBorder: String(skin.sekai.slideBorder || '#D1FAE5').slice(0, 64),
+    connectorNormal: String(skin.sekai.connectorNormal || 'rgba(16,185,129,0.44)').slice(0, 64),
+    connectorCrit: String(skin.sekai.connectorCrit || 'rgba(250,204,21,0.44)').slice(0, 64),
+    judgeLine: String(skin.sekai.judgeLine || '#00E5CC').slice(0, 64),
+    laneHighlight: String(skin.sekai.laneHighlight || 'rgba(0,229,204,0.25)').slice(0, 64),
+  };
+
+  const safeComboColors = (skin.osu.comboColors || [])
+    .filter((c) => typeof c === 'string' && c.length > 0)
+    .slice(0, 8)
+    .map((c) => c.slice(0, 64));
+  const cleanOsu = {
+    comboColors: safeComboColors.length > 0 ? safeComboColors : ['#FF4D8D', '#00D4B8', '#FACC15', '#38BDF8'],
+    ringBorder: String(skin.osu.ringBorder || '#FFFFFF').slice(0, 64),
+    sliderTrack: String(skin.osu.sliderTrack || 'rgba(15, 23, 42, 0.92)').slice(0, 64),
+  };
+
+  const baseFields = {
     name: skin.name.trim().slice(0, 60) || '自製皮膚',
     description: (skin.description || '').trim().slice(0, 240),
     price: Math.max(0, Math.min(5000, Math.round(skin.price || 0))),
-    themeStyle: 'custom' as const,
     bgMode: skin.bgMode === 'custom' ? ('custom' as const) : ('follow_song' as const),
     assets: cleanAssets,
-    sekai: skin.sekai,
-    osu: {
-      comboColors: skin.osu.comboColors.slice(0, 8),
-      ringBorder: skin.osu.ringBorder.slice(0, 64),
-      sliderTrack: skin.osu.sliderTrack.slice(0, 64),
-    },
-    purchasesCount: 0,
+    sekai: cleanSekai,
+    osu: cleanOsu,
     isPublic: true,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
   };
 
   try {
     await ensureCreatorProfile(uid, authorName);
-    await setDoc(doc(db, 'community_skins', skinId), payload);
+    let skinRef = doc(db, 'community_skins', skinId);
+    const existingSnap = await getDoc(skinRef);
+
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as Partial<CustomSkinDoc>;
+      if (existingData.authorId === uid) {
+        await updateDoc(skinRef, {
+          ...baseFields,
+          updatedAt: serverTimestamp(),
+        });
+        return {
+          id: skinId,
+          authorId: uid,
+          authorName: existingData.authorName || authorName,
+          themeStyle: 'custom',
+          purchasesCount: existingData.purchasesCount || 0,
+          ...baseFields,
+          createdAt: existingData.createdAt || Date.now(),
+          updatedAt: Date.now(),
+        };
+      }
+      skinId = `skin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      skinRef = doc(db, 'community_skins', skinId);
+    }
+
+    const createPayload = {
+      id: skinId,
+      authorId: uid,
+      authorName,
+      themeStyle: 'custom' as const,
+      purchasesCount: 0,
+      ...baseFields,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(skinRef, createPayload);
     return {
-      ...payload,
+      ...createPayload,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    handleFirestoreError(error, OperationType.WRITE, `community_skins/${skinId}`);
   }
 }
 

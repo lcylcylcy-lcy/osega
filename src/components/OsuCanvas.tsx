@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pause, Play, RotateCcw, LogOut } from 'lucide-react';
+import { Pause, Play, RotateCcw, LogOut, Maximize2, Minimize2 } from 'lucide-react';
 import type {
   GameMods,
   OsuHitObject,
@@ -13,6 +13,7 @@ import {
   pointOnPolyline,
 } from '../utils/osuParser';
 import { rhythmAudio } from '../utils/soundFx';
+import { useFullscreen } from '../hooks/useFullscreen';
 import { getSkinConfig, getSkinUiTheme } from '../utils/skins';
 import {
   renderBurstsAndParticles,
@@ -71,6 +72,18 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
   const [paused, setPaused] = useState(false);
   const [resumeCountdown, setResumeCountdown] = useState<number | null>(null);
   const [needsAudioUnlock, setNeedsAudioUnlock] = useState(false);
+  const [fsHint, setFsHint] = useState<string>('');
+  const fsTimerRef = useRef<number | null>(null);
+  const { isFullscreen, toggleFullscreen } = useFullscreen((msg) => {
+    setFsHint(msg);
+    if (fsTimerRef.current) window.clearTimeout(fsTimerRef.current);
+    fsTimerRef.current = window.setTimeout(() => setFsHint(''), 4200);
+  });
+  useEffect(() => {
+    return () => {
+      if (fsTimerRef.current) window.clearTimeout(fsTimerRef.current);
+    };
+  }, []);
   const pausedRef = useRef(false);
   const resumeCountdownRef = useRef<number | null>(null);
   const resumeTimerRef = useRef<number | null>(null);
@@ -1438,16 +1451,37 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
               0x COMBO
             </div>
           </div>
-          <button
-            type="button"
-            onClick={togglePause}
-            className="pointer-events-auto min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-white backdrop-blur-md transition-colors"
-            aria-label="暫停遊戲"
-          >
-            <Pause className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1.5 pointer-events-auto">
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-white backdrop-blur-md transition-colors"
+              title={isFullscreen ? '退出全螢幕' : '全螢幕遊玩'}
+              aria-label={isFullscreen ? '退出全螢幕' : '全螢幕遊玩'}
+            >
+              {isFullscreen ? (
+                <Minimize2 className="w-[18px] h-[18px]" />
+              ) : (
+                <Maximize2 className="w-[18px] h-[18px]" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={togglePause}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-white backdrop-blur-md transition-colors"
+              aria-label="暫停遊戲"
+            >
+              <Pause className="w-5 h-5" />
+            </button>
+          </div>
         </div>
       </div>
+
+      {fsHint && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 max-w-[90vw] px-4 py-2 rounded-xl bg-black/85 border border-white/20 text-xs text-slate-100 shadow-xl text-center pointer-events-none">
+          {fsHint}
+        </div>
+      )}
 
       <div className="absolute top-0 left-0 right-0 h-0.5 bg-white/5 z-30 pointer-events-none">
         <div ref={progressBarRef} className="h-full bg-pink-500" style={{ width: '0%' }} />
@@ -1559,6 +1593,18 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
             >
               <RotateCcw className="w-4 h-4" />
               重新開始
+            </button>
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              className="h-11 rounded-xl bg-white/10 hover:bg-white/15 text-slate-100 text-sm font-medium flex items-center justify-center gap-2 transition-colors"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="w-4 h-4" />
+              ) : (
+                <Maximize2 className="w-4 h-4" />
+              )}
+              {isFullscreen ? '退出全螢幕' : '切換全螢幕'}
             </button>
             <button
               type="button"

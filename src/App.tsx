@@ -34,6 +34,8 @@ import {
   Copy,
   FolderOpen,
   Wand2,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import type {
@@ -138,6 +140,7 @@ import { HalfCdCarousel, type HalfCdSongItem } from './components/HalfCdCarousel
 import { DifficultyDiamonds } from './components/DifficultyDiamonds';
 import { SkinAtmosphereLayer } from './components/SkinAtmosphereLayer';
 import { SkinPickerModal, type ManageableSkinEntry } from './components/SkinPickerModal';
+import { useFullscreen } from './hooks/useFullscreen';
 import {
   API_BASE_STORAGE_KEY,
   DEFAULT_BACKEND_URL,
@@ -440,6 +443,28 @@ function BeatStageApp() {
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
   const [loadingCommunity, setLoadingCommunity] = useState(false);
   const [communityError, setCommunityError] = useState('');
+  const [communityFilter, setCommunityFilter] = useState<'all' | 'sekai' | 'osu' | 'mine'>('all');
+  const [communityQuery, setCommunityQuery] = useState('');
+
+  // Global non-blocking notification toast (visible across all tabs)
+  const [appToast, setAppToast] = useState<{
+    id: number;
+    type: 'ok' | 'err' | 'info';
+    text: string;
+  } | null>(null);
+  const appToastTimerRef = useRef<number | null>(null);
+  const showAppToast = React.useCallback((type: 'ok' | 'err' | 'info', text: string) => {
+    const id = Date.now();
+    setAppToast({ id, type, text });
+    if (appToastTimerRef.current) window.clearTimeout(appToastTimerRef.current);
+    appToastTimerRef.current = window.setTimeout(
+      () => setAppToast((cur) => (cur?.id === id ? null : cur)),
+      type === 'err' ? 6500 : 4000
+    );
+  }, []);
+  const { isFullscreen, toggleFullscreen } = useFullscreen((reason) =>
+    showAppToast('info', reason)
+  );
 
   // Selected items, multi-singer variants & unpacked osu diffs
   const [selectedOsuGroupKey, setSelectedOsuGroupKey] = useState<string | null>(null);
@@ -607,6 +632,9 @@ function BeatStageApp() {
       if (osuUnpackTimerRef.current) {
         window.clearTimeout(osuUnpackTimerRef.current);
       }
+      if (appToastTimerRef.current) {
+        window.clearTimeout(appToastTimerRef.current);
+      }
     };
   }, []);
 
@@ -703,16 +731,28 @@ function BeatStageApp() {
         void fetchUserLikedChartIds(u.uid).then(setLikedIds);
         void loadUserWallet(u.uid).then((remote) => {
           if (remote) {
-            setWallet((local) => ({
-              coins: Math.max(local.coins, remote.coins),
-              ownedSkinIds: Array.from(
+            setWallet((local) => {
+              const mergedOwned = Array.from(
                 new Set([
                   ...FREE_STARTER_SKIN_IDS,
                   ...local.ownedSkinIds,
                   ...remote.ownedSkinIds,
                 ])
-              ),
-            }));
+              );
+              const mergedCoins = Math.max(local.coins, remote.coins);
+              const merged: SkinWallet = {
+                coins: mergedCoins,
+                ownedSkinIds: mergedOwned,
+              };
+              const remoteSet = new Set(remote.ownedSkinIds);
+              if (
+                mergedCoins > remote.coins ||
+                mergedOwned.some((id) => !remoteSet.has(id))
+              ) {
+                void saveUserWallet(u.uid, u.displayName || 'Player', merged).catch(() => {});
+              }
+              return merged;
+            });
           }
         });
       } else {
@@ -1749,6 +1789,8 @@ function BeatStageApp() {
           artist: `${chartDoc.artist} · 製譜：${chartDoc.authorName}`,
           difficulty: `${chartDoc.difficultyLabel} Lv.${chartDoc.rating}`,
           coverUrl: chartDoc.coverUrl,
+          songKey: `community:${chartDoc.chartId}`,
+          difficultyKey: `community:${chartDoc.chartId}:${chartDoc.difficultyLabel}`,
         });
       } else {
         const skin = getSkinConfig(mods.skinId);
@@ -1795,6 +1837,8 @@ function BeatStageApp() {
           beatmap: parsed,
           audioBuffer,
           coverUrl: chartDoc.coverUrl,
+          songKey: `community:${chartDoc.chartId}`,
+          difficultyKey: `community:${chartDoc.chartId}:${chartDoc.difficultyLabel}`,
         });
       }
     } catch (err) {
@@ -1843,14 +1887,15 @@ function BeatStageApp() {
     setSkinShopNotice(null);
     if (isSkinOwned(skin as NoteSkinConfig & { authorId?: string })) {
       setMods((m) => ({ ...m, skinId: skin.id }));
-      setSkinShopNotice({ type: 'ok', text: `已套用造型「${skin.name}」` });
+      const okMsg = `已套用造型「${skin.name}」`;
+      setSkinShopNotice({ type: 'ok', text: okMsg });
+      showAppToast('ok', okMsg);
       return;
     }
     if (wallet.coins < skin.price) {
-      setSkinShopNotice({
-        type: 'err',
-        text: `金幣不足！還差 ${skin.price - wallet.coins} 金幣（多玩幾首歌曲即可賺取金幣）`,
-      });
+      const errMsg = `金幣不足！還差 ${skin.price - wallet.coins} 金幣（多玩幾首歌曲即可賺取金幣）`;
+      setSkinShopNotice({ type: 'err', text: errMsg });
+      showAppToast('err', errMsg);
       return;
     }
     const nextWallet: SkinWallet = {
@@ -1859,7 +1904,9 @@ function BeatStageApp() {
     };
     persistWalletEverywhere(nextWallet);
     setMods((m) => ({ ...m, skinId: skin.id }));
-    setSkinShopNotice({ type: 'ok', text: `購買成功！已解鎖並裝備「${skin.name}」` });
+    const buyMsg = `購買成功！已解鎖並裝備「${skin.name}」`;
+    setSkinShopNotice({ type: 'ok', text: buyMsg });
+    showAppToast('ok', buyMsg);
     if (isCommunity) {
       const cSkin = skin as CustomSkinDoc;
       void incrementSkinPurchaseCount(cSkin);
@@ -1892,15 +1939,17 @@ function BeatStageApp() {
   const handlePublishShopSkin = async (skin: CustomSkinDoc) => {
     // Always preserve the skin locally first so creators never lose work
     handleSaveLocalSkin(skin);
-    if (!user) {
-      const signedIn = await signInWithGoogleSafe(auth, googleProvider);
-      if (!signedIn) {
+    let activeUser = auth.currentUser || user;
+    if (!activeUser) {
+      activeUser = await signInWithGoogleSafe(auth, googleProvider);
+      if (!activeUser) {
         throw new Error('已儲存在本機「我的皮膚」（如需公開上架至商店請完成 Google 登入）');
       }
     }
     const published = await publishCommunitySkin(skin);
     handleSaveLocalSkin(published);
     setCommunitySkins((prev) => [published, ...prev.filter((s) => s.id !== published.id)]);
+    showAppToast('ok', `自製皮膚「${published.name}」已成功上架至商店！`);
   };
 
   const handleDeleteSkin = async (skin: CustomSkinDoc, isCommunity: boolean) => {
@@ -2651,27 +2700,64 @@ function BeatStageApp() {
               <span>{wallet.coins}</span>
             </button>
             <PWAInstallButton />
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              className="w-9 h-8 sm:w-9 sm:h-9 compact-landscape:w-8 compact-landscape:h-8 rounded-xl bg-white/5 hover:bg-white/15 text-slate-200 flex items-center justify-center transition-colors shrink-0"
+              title={isFullscreen ? '退出全螢幕' : '切換全螢幕'}
+              aria-label={isFullscreen ? '退出全螢幕' : '切換全螢幕'}
+            >
+              {isFullscreen ? (
+                <Minimize2 className="w-4 h-4 text-teal-300" />
+              ) : (
+                <Maximize2 className="w-4 h-4" />
+              )}
+            </button>
             {authReady && (
               <button
                 type="button"
                 onClick={() => {
                   if (user) {
-                    void signOut(auth).catch(() => {});
+                    void signOut(auth)
+                      .then(() => showAppToast('info', '已登出 Google 帳號'))
+                      .catch((err) =>
+                        showAppToast('err', err instanceof Error ? err.message : String(err))
+                      );
                   } else {
-                    void signInWithGoogleSafe(auth, googleProvider).catch((err) => {
-                      setSkinShopNotice({
-                        type: 'err',
-                        text: err instanceof Error ? err.message : String(err),
+                    void signInWithGoogleSafe(auth, googleProvider)
+                      .then((signedUser) => {
+                        if (signedUser) {
+                          showAppToast(
+                            'ok',
+                            `已登入 Google：${signedUser.displayName || signedUser.email || 'Player'}`
+                          );
+                        }
+                      })
+                      .catch((err) => {
+                        const msg = err instanceof Error ? err.message : String(err);
+                        setSkinShopNotice({ type: 'err', text: msg });
+                        showAppToast('err', msg);
                       });
-                    });
                   }
                 }}
-                className="w-9 h-8 sm:w-9 sm:h-9 compact-landscape:w-8 compact-landscape:h-8 rounded-xl bg-white/5 hover:bg-white/15 text-slate-200 flex items-center justify-center transition-colors shrink-0"
+                className="relative w-9 h-8 sm:w-9 sm:h-9 compact-landscape:w-8 compact-landscape:h-8 rounded-xl bg-white/5 hover:bg-white/15 text-slate-200 flex items-center justify-center transition-colors shrink-0"
                 title={user ? `${user.displayName || '已登入'}（點擊登出）` : 'Google 登入'}
                 aria-label={user ? '登出 Google 帳號' : 'Google 登入'}
               >
                 {user ? (
-                  <LogOut className="w-4 h-4 text-slate-300" />
+                  <>
+                    {user.photoURL ? (
+                      <img
+                        src={user.photoURL}
+                        alt={user.displayName || 'User'}
+                        referrerPolicy="no-referrer"
+                        className="w-6 h-6 rounded-lg object-cover"
+                      />
+                    ) : (
+                      <LogOut className="w-4 h-4 text-slate-200" />
+                    )}
+                    <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#080C12]" />
+                  </>
                 ) : (
                   <LogIn className="w-4 h-4 text-teal-400" />
                 )}
@@ -2689,6 +2775,34 @@ function BeatStageApp() {
           </div>
         </div>
       </header>
+
+      {appToast && (
+        <div className="fixed top-14 sm:top-16 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,460px)] pointer-events-auto">
+          <div
+            style={{
+              backgroundColor: activeSkinUi.surfaceElevated,
+              borderRadius: activeSkinUi.radiusButton,
+            }}
+            className={`px-3.5 py-2.5 border backdrop-blur-xl shadow-2xl text-xs flex items-center justify-between gap-2.5 ${
+              appToast.type === 'ok'
+                ? 'border-teal-400/50 text-teal-200'
+                : appToast.type === 'err'
+                  ? 'border-rose-400/50 text-rose-200'
+                  : 'border-white/20 text-slate-100'
+            }`}
+          >
+            <span className="leading-snug">{appToast.text}</span>
+            <button
+              type="button"
+              onClick={() => setAppToast(null)}
+              className="shrink-0 p-1 rounded-lg hover:bg-white/10 text-current opacity-75 hover:opacity-100"
+              aria-label="關閉提示"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Content Workspace */}
       <main className="relative z-10 flex-1 min-h-0 overflow-hidden max-w-7xl w-full mx-auto px-3 sm:px-6 px-safe pt-2 sm:pt-3.5 compact-landscape:pt-1.5 pb-0 wide:pb-3 lg:pb-5 flex flex-col">
@@ -2966,6 +3080,52 @@ function BeatStageApp() {
               </div>
             </div>
 
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={communityQuery}
+                  onChange={(e) => setCommunityQuery(e.target.value)}
+                  placeholder="搜尋社群譜面歌名、作者或難度..."
+                  className="w-full h-9 pl-8 pr-8 rounded-[11px] bg-black/30 border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-white/30"
+                />
+                {communityQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setCommunityQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1"
+                    aria-label="清除搜尋"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-1 p-0.5 bg-white/[0.05] border border-white/10 rounded-[11px]">
+                {(
+                  [
+                    ['all', '全部'],
+                    ['sekai', 'SEKAI'],
+                    ['osu', 'osu!'],
+                    ['mine', '我的創作'],
+                  ] as const
+                ).map(([fId, fLabel]) => (
+                  <button
+                    key={fId}
+                    type="button"
+                    onClick={() => setCommunityFilter(fId)}
+                    className={`h-8 px-2.5 rounded-[9px] text-xs font-semibold whitespace-nowrap transition-colors ${
+                      communityFilter === fId
+                        ? 'bg-white/[0.15] text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {fLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {communityError && (
               <div className="bg-rose-500/10 border border-rose-500/20 rounded-2xl p-4 text-xs text-rose-300">
                 {communityError}
@@ -2987,100 +3147,128 @@ function BeatStageApp() {
                 />
                 <span className="text-sm">正在載入社群譜面...</span>
               </div>
-            ) : communityCharts.length === 0 ? (
-              <div
-                style={{
-                  backgroundColor: activeSkinUi.surfaceBg,
-                  borderColor: activeSkinUi.borderColor,
-                  borderRadius: activeSkinUi.radiusCard,
-                }}
-                className="border p-12 text-center space-y-3"
-              >
-                <Globe2 className="w-8 h-8 mx-auto" style={{ color: activeSkinUi.accentPrimary }} />
-                <div className="text-sm font-semibold text-white">目前還沒有社群上傳譜面</div>
-                <p className="text-xs text-slate-400">
-                  到「SEKAI」或「osu!」曲庫選一首喜歡的歌，點選「製譜」就能成為第一位創作者！
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                {communityCharts.map((c) => {
-                  const isLiked = likedIds.has(c.chartId);
-                  const isOwn = user?.uid === c.authorId;
+            ) : (() => {
+              const q = communityQuery.trim().toLowerCase();
+              const filteredCommunity = communityCharts.filter((c) => {
+                if (communityFilter === 'sekai' && c.engine !== 'sekai') return false;
+                if (communityFilter === 'osu' && c.engine !== 'osu') return false;
+                if (communityFilter === 'mine' && (!user || c.authorId !== user.uid)) return false;
+                if (q) {
                   return (
-                    <div
-                      key={c.chartId}
-                      style={{
-                        backgroundColor: activeSkinUi.surfaceBg,
-                        borderColor: activeSkinUi.borderColor,
-                        borderRadius: activeSkinUi.radiusCard,
-                      }}
-                      className="backdrop-blur-xl border p-3.5 flex flex-col gap-3"
-                    >
-                      <div className="flex items-center gap-3.5">
-                        <CoverImage
-                          src={c.coverUrl}
-                          alt={c.title}
-                          proxy={c.engine === 'sekai'}
-                          className="w-15 h-15 rounded-[14px] object-cover shrink-0"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <h3 className="font-display font-bold text-sm text-white truncate">
-                            {c.title}
-                          </h3>
-                          <p className="text-xs text-slate-400 truncate mt-0.5">{c.artist}</p>
-                          <div className="text-xs text-teal-300 font-mono-num mt-1 truncate">
-                            {c.engine === 'sekai' ? 'SEKAI' : 'osu!'} · {c.difficultyLabel} Lv.
-                            {c.rating} · {c.notes.length} 鍵
-                          </div>
-                          <div className="text-[11px] text-slate-500 mt-0.5 truncate">
-                            作者 {c.authorName} · {c.playsCount} 次遊玩
+                    c.title.toLowerCase().includes(q) ||
+                    c.artist.toLowerCase().includes(q) ||
+                    c.authorName.toLowerCase().includes(q) ||
+                    c.difficultyLabel.toLowerCase().includes(q)
+                  );
+                }
+                return true;
+              });
+
+              if (filteredCommunity.length === 0) {
+                return (
+                  <div
+                    style={{
+                      backgroundColor: activeSkinUi.surfaceBg,
+                      borderColor: activeSkinUi.borderColor,
+                      borderRadius: activeSkinUi.radiusCard,
+                    }}
+                    className="border p-12 text-center space-y-3"
+                  >
+                    <Globe2 className="w-8 h-8 mx-auto" style={{ color: activeSkinUi.accentPrimary }} />
+                    <div className="text-sm font-semibold text-white">
+                      {communityCharts.length === 0
+                        ? '目前還沒有社群上傳譜面'
+                        : communityFilter === 'mine' && !user
+                          ? '請先登入 Google 帳號以查看您上傳的譜面'
+                          : '找不到符合條件的社群譜面'}
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      到「SEKAI」或「osu!」曲庫選一首喜歡的歌，點選「製譜」就能成為創作者！
+                    </p>
+                  </div>
+                );
+              }
+
+              return (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {filteredCommunity.map((c) => {
+                    const isLiked = likedIds.has(c.chartId);
+                    const isOwn = user?.uid === c.authorId;
+                    return (
+                      <div
+                        key={c.chartId}
+                        style={{
+                          backgroundColor: activeSkinUi.surfaceBg,
+                          borderColor: activeSkinUi.borderColor,
+                          borderRadius: activeSkinUi.radiusCard,
+                        }}
+                        className="backdrop-blur-xl border p-3.5 flex flex-col gap-3"
+                      >
+                        <div className="flex items-center gap-3.5">
+                          <CoverImage
+                            src={c.coverUrl}
+                            alt={c.title}
+                            proxy={c.engine === 'sekai'}
+                            className="w-15 h-15 rounded-[14px] object-cover shrink-0"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <h3 className="font-display font-bold text-sm text-white truncate">
+                              {c.title}
+                            </h3>
+                            <p className="text-xs text-slate-400 truncate mt-0.5">{c.artist}</p>
+                            <div className="text-xs text-teal-300 font-mono-num mt-1 truncate">
+                              {c.engine === 'sekai' ? 'SEKAI' : 'osu!'} · {c.difficultyLabel} Lv.
+                              {c.rating} · {c.notes.length} 鍵
+                            </div>
+                            <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                              作者 {c.authorName} · {c.playsCount} 次遊玩
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      <div className="flex items-center gap-2 pt-2 border-t border-white/[0.06]">
-                        <button
-                          type="button"
-                          disabled={launching}
-                          onClick={() => void playCommunityChart(c)}
-                          className={`native-tap flex-1 h-10 rounded-[12px] font-bold text-xs flex items-center justify-center gap-1.5 ${
-                            c.engine === 'sekai'
-                              ? 'bg-teal-400 hover:bg-teal-300 text-slate-950'
-                              : 'bg-pink-500 hover:bg-pink-400 text-white'
-                          }`}
-                        >
-                          <Play className="w-3.5 h-3.5 fill-current" />
-                          開始遊玩
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleLike(c)}
-                          className={`native-tap min-h-[40px] px-3 rounded-[12px] border text-xs font-mono-num flex items-center gap-1.5 ${
-                            isLiked
-                              ? 'bg-rose-500/20 border-rose-400/50 text-rose-300'
-                              : 'bg-white/[0.05] border-white/[0.08] text-slate-300 hover:bg-white/10'
-                          }`}
-                        >
-                          <Heart className={`w-3.5 h-3.5 ${isLiked ? 'fill-current' : ''}`} />
-                          {c.likesCount}
-                        </button>
-                        {isOwn && (
+                        <div className="flex items-center gap-2 pt-2 border-t border-white/[0.06]">
                           <button
                             type="button"
-                            onClick={() => void handleDeleteOwnChart(c.chartId)}
-                            className="native-tap min-h-[40px] min-w-[40px] flex items-center justify-center rounded-[12px] bg-white/[0.05] hover:bg-rose-500/20 text-slate-400 hover:text-rose-300"
-                            aria-label="刪除譜面"
+                            disabled={launching}
+                            onClick={() => void playCommunityChart(c)}
+                            className={`native-tap flex-1 h-10 rounded-[12px] font-bold text-xs flex items-center justify-center gap-1.5 ${
+                              c.engine === 'sekai'
+                                ? 'bg-teal-400 hover:bg-teal-300 text-slate-950'
+                                : 'bg-pink-500 hover:bg-pink-400 text-white'
+                            }`}
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                            開始遊玩
                           </button>
-                        )}
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleLike(c)}
+                            className={`native-tap min-h-[40px] px-3 rounded-[12px] border text-xs font-mono-num flex items-center gap-1.5 ${
+                              isLiked
+                                ? 'bg-rose-500/20 border-rose-400/50 text-rose-300'
+                                : 'bg-white/[0.05] border-white/[0.08] text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            <Heart className={`w-3.5 h-3.5 ${isLiked ? 'fill-current' : ''}`} />
+                            {c.likesCount}
+                          </button>
+                          {isOwn && (
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteOwnChart(c.chartId)}
+                              className="native-tap min-h-[40px] min-w-[40px] flex items-center justify-center rounded-[12px] bg-white/[0.05] hover:bg-rose-500/20 text-slate-400 hover:text-rose-300"
+                              aria-label="刪除譜面"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </section>
         )}
 
@@ -3968,6 +4156,7 @@ function BeatStageApp() {
                       }
                       setCustomApiBase(cleaned);
                       setIsStaticHost(IS_KNOWN_STATIC_HOST && !cleaned && !ENV_API_BASE);
+                      showAppToast('ok', cleaned ? `已儲存代理後端：${cleaned}` : '已儲存代理後端設定');
                     }}
                     className="native-tap h-10 px-4 rounded-[12px] bg-white/10 hover:bg-white/20 text-xs font-semibold text-white whitespace-nowrap"
                   >
@@ -3984,6 +4173,7 @@ function BeatStageApp() {
                       setApiInputDraft(ENV_API_BASE || DEFAULT_BACKEND_URL);
                       setCustomApiBase('');
                       setIsStaticHost(IS_KNOWN_STATIC_HOST && !ENV_API_BASE);
+                      showAppToast('info', '已重設為預設代理後端網址');
                     }}
                     className="native-tap h-10 px-3 rounded-[12px] bg-white/[0.06] hover:bg-white/15 text-xs font-medium text-slate-300 whitespace-nowrap"
                   >
@@ -4889,7 +5079,8 @@ function BeatStageApp() {
           initialSkin={editingSkin}
           user={user}
           onSignIn={async () => {
-            await signInWithGoogleSafe(auth, googleProvider);
+            const signed = await signInWithGoogleSafe(auth, googleProvider);
+            return Boolean(signed);
           }}
           onSaveLocal={handleSaveLocalSkin}
           onPublishShop={handlePublishShopSkin}

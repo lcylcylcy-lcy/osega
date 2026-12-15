@@ -108,7 +108,7 @@ const COLOR_THEME_PRESETS = [
 interface SkinWorkshopProps {
   initialSkin?: CustomSkinDoc | null;
   user: User | null;
-  onSignIn: () => Promise<void>;
+  onSignIn: () => Promise<boolean | void>;
   onSaveLocal: (skin: CustomSkinDoc) => void;
   onPublishShop: (skin: CustomSkinDoc) => Promise<void>;
   onClose: () => void;
@@ -1393,12 +1393,21 @@ export const SkinWorkshop: React.FC<SkinWorkshopProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    void onSignIn().catch((err) => {
-                      setStatusMsg({
-                        type: 'err',
-                        text: err instanceof Error ? err.message : String(err),
+                    void onSignIn()
+                      .then((signed) => {
+                        if (signed) {
+                          setStatusMsg({
+                            type: 'ok',
+                            text: 'Google 登入成功！現在可以點上方「上架到商店」發布皮膚。',
+                          });
+                        }
+                      })
+                      .catch((err) => {
+                        setStatusMsg({
+                          type: 'err',
+                          text: err instanceof Error ? err.message : String(err),
+                        });
                       });
-                    });
                   }}
                   className="w-full h-9 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-teal-300"
                 >

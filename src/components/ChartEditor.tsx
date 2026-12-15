@@ -159,6 +159,43 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     if (user?.displayName) setAuthorName(user.displayName);
   }, [user]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (showPublish) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        togglePlayback();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        seekTo(currentMsRef.current - 1500);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        seekTo(currentMsRef.current + 1500);
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        setNotes((prev) => {
+          if (prev.length === 0) return prev;
+          const next = prev.slice(0, -1);
+          const ids = new Set(next.map((n) => n.id));
+          setConnectors((cPrev) => cPrev.filter((c) => ids.has(c.headId) && ids.has(c.tailId)));
+          return next;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showPublish, playbackRate, durationMs]);
+
   const stopAudio = () => {
     if (sourceRef.current) {
       try {
@@ -846,6 +883,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
       if (!activeUser) {
         activeUser = await signInWithGoogleSafe(auth, googleProvider);
         if (!activeUser) {
+          setPublishError('尚未完成 Google 登入，請選擇 Google 帳號後再試一次');
           setPublishing(false);
           return;
         }
@@ -1006,7 +1044,8 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
               <span className="hidden sm:inline">存至本機</span>
             </button>
           )}
-          {song.isLocalAudio ? (
+          {song.isLocalAudio ||
+          (!song.audioSourceUrl?.trim() && !(song.audioSourceType === 'osu_set' && song.osuSetId)) ? (
             <button
               type="button"
               disabled={notes.length === 0}
@@ -1090,8 +1129,8 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           <Sparkles className="w-3.5 h-3.5 text-teal-400" />
           <span>
             {engine === 'sekai'
-              ? '播放音樂後直接點擊軌道即時製譜（上滑變 Flick、按住拖曳為長條）'
-              : '播放音樂後直接點擊畫面圓點位置即時製譜'}
+              ? '點擊軌道即時製譜（上滑 Flick、拖曳長條 · 空白鍵播放/暫停 · Ctrl+Z 復原）'
+              : '播放音樂後點擊畫面圓點位置即時製譜（空白鍵播放/暫停 · Ctrl+Z 復原）'}
           </span>
         </div>
       </div>
@@ -1288,6 +1327,12 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
                 </div>
               </div>
             </div>
+
+            {notes.length > 2500 && (
+              <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
+                目前共有 {notes.length} 個音符，社群雲端單張譜面上限為 2500 個，將自動保存前 2500 個音符。
+              </div>
+            )}
 
             {publishError && (
               <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2">

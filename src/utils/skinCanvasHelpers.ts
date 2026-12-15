@@ -46,6 +46,56 @@ export function resolveLoadedSkinImages(
   };
 }
 
+export async function compressDataUrlForCloud(
+  dataUrl: string | undefined,
+  maxChars = 155000,
+  preferOpaque = false
+): Promise<string | undefined> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return undefined;
+  if (dataUrl.length <= maxChars) return dataUrl;
+  if (typeof document === 'undefined') return undefined;
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Invalid image data'));
+      el.src = dataUrl;
+    });
+
+    const scales = [1, 0.78, 0.58];
+    const mimes = preferOpaque ? ['image/jpeg', 'image/webp'] : ['image/webp', 'image/jpeg'];
+    const qualities = [0.86, 0.72, 0.56];
+
+    for (const scale of scales) {
+      const w = Math.max(16, Math.round((img.naturalWidth || img.width || 128) * scale));
+      const h = Math.max(16, Math.round((img.naturalHeight || img.height || 128) * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      if (preferOpaque) {
+        ctx.fillStyle = '#090B10';
+        ctx.fillRect(0, 0, w, h);
+      }
+      ctx.drawImage(img, 0, 0, w, h);
+
+      for (const mime of mimes) {
+        for (const q of qualities) {
+          const encoded = canvas.toDataURL(mime, q);
+          if (encoded.startsWith('data:image/') && encoded.length <= maxChars) {
+            return encoded;
+          }
+        }
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export interface AmbientParticle {
   x: number; // 0..1 normalized
   y: number; // 0..1 normalized
