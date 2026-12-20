@@ -238,9 +238,17 @@ async function startServer() {
       params.set('limit', String(limit));
       params.set('amount', String(limit));
 
+      const neriParams = new URLSearchParams();
+      if (q) neriParams.set('q', q);
+      if (mode !== 'all') neriParams.set('m', mode);
+      if (mappedStatus) neriParams.set('s', mappedStatus);
+      neriParams.set('ps', String(limit));
+      neriParams.set('p', String(Math.floor(Math.max(0, offset) / Math.max(1, limit))));
+
       const endpoints = [
         `https://osu.direct/api/v2/search?${params.toString()}`,
         `https://catboy.best/api/v2/search?${params.toString()}`,
+        `https://api.nerinyan.moe/search?${neriParams.toString()}`,
       ];
 
       let data: unknown = null;
@@ -267,17 +275,90 @@ async function startServer() {
         }
       }
 
+      if (!Array.isArray(data) || data.length === 0) {
+        try {
+          const sMode = mode === '1' ? 2 : mode === 'all' ? 3 : 1;
+          const sClass = status === 'ranked' ? 1 : status === 'loved' ? 4 : 0xffffffff;
+          const sType = q ? 4 : 2;
+          const sayoUrl = `https://api.sayobot.cn/beatmaplist?L=${limit}&O=${Math.max(0, offset)}&T=${sType}&K=${encodeURIComponent(q)}&M=${sMode}&C=${sClass}`;
+          const sayoRes = await fetch(sayoUrl, { headers: { 'User-Agent': USER_AGENT } });
+          if (sayoRes.ok) {
+            const sayoJson = (await sayoRes.json()) as { data?: Record<string, unknown>[] };
+            if (Array.isArray(sayoJson?.data) && sayoJson.data.length > 0) {
+              const items = sayoJson.data
+                .map((item) => {
+                  const sid = Number(item.sid || item.id || 0);
+                  if (!sid) return null;
+                  const modesMask = Number(item.modes || 0);
+                  const isTaiko = Boolean(modesMask & 2);
+                  const statusNum = Number(item.approved ?? 0);
+                  const statusStr =
+                    statusNum === 1 || statusNum === 2
+                      ? 'ranked'
+                      : statusNum === 4
+                        ? 'loved'
+                        : 'pending';
+                  return {
+                    id: sid,
+                    title: String(item.titleU || item.title || 'Unknown Title'),
+                    titleAscii: String(item.title || ''),
+                    artist: String(item.artistU || item.artist || 'Unknown Artist'),
+                    creator: String(item.creator || 'Mapper'),
+                    bpm: Number(item.bpm || 120),
+                    status: statusStr,
+                    favouriteCount: Number(item.favourite_count || 0),
+                    playCount: Number(item.play_count || 0),
+                    coverUrl: `https://cdn.sayobot.cn:25225/beatmaps/${sid}/covers/cover.jpg`,
+                    previewUrl: `https://b.ppy.sh/preview/${sid}.mp3`,
+                    beatmaps: [
+                      {
+                        id: sid,
+                        version: isTaiko ? 'Taiko' : mode === '1' ? 'Taiko' : 'Standard',
+                        stars: Number(item.star || 0),
+                        ar: 9,
+                        od: 6,
+                        cs: 4,
+                        hp: 5,
+                        bpm: Number(item.bpm || 120),
+                        length: Number(item.length || 0),
+                        modeInt: isTaiko ? 1 : 0,
+                      },
+                    ],
+                  };
+                })
+                .filter(Boolean);
+              if (items.length > 0) {
+                res.json({ items, hasMore: items.length >= limit });
+                return;
+              }
+            }
+          }
+        } catch (err) {
+          lastError = String(err);
+        }
+      }
+
       if (!Array.isArray(data)) {
-        res.status(502).json({ error: `osu! 網路曲庫暫時無法連線 (${lastError})` });
+        res.status(502).json({ error: `網路曲庫暫時無法連線 (${lastError})` });
         return;
       }
 
       const items = data.map((set: Record<string, unknown>) => {
         const covers = (set.covers as Record<string, string> | undefined) || {};
         const beatmaps = Array.isArray(set.beatmaps) ? (set.beatmaps as Record<string, unknown>[]) : [];
-        const sortedDiffs = beatmaps
-          .filter((b) => mode === 'all' || Number(b.mode_int) === Number(mode))
-          .sort((a, b) => Number(a.difficulty_rating || 0) - Number(b.difficulty_rating || 0))
+        const filteredDiffs =
+          mode === 'all'
+            ? beatmaps.filter((b) => Number(b.mode_int) === 1 || Number(b.mode_int) === 0)
+            : beatmaps.filter((b) => Number(b.mode_int) === Number(mode));
+        const sortedDiffs = (filteredDiffs.length > 0 ? filteredDiffs : beatmaps)
+          .sort((a, b) => {
+            if (mode === 'all') {
+              const aTaiko = Number(a.mode_int) === 1 ? 0 : 1;
+              const bTaiko = Number(b.mode_int) === 1 ? 0 : 1;
+              if (aTaiko !== bTaiko) return aTaiko - bTaiko;
+            }
+            return Number(a.difficulty_rating || 0) - Number(b.difficulty_rating || 0);
+          })
           .map((b) => ({
             id: Number(b.id),
             version: String(b.version || ''),
@@ -804,10 +885,16 @@ async function startServer() {
             if (sortMode === 'level_asc' && a.entry.maxLevel !== b.entry.maxLevel) {
               return a.entry.maxLevel - b.entry.maxLevel;
             }
+            if (sortMode === 'oldest') {
+              return a.entry.music.id - b.entry.music.id;
+            }
             return b.entry.music.id - a.entry.music.id;
           });
 
-          const PAGE_SIZE = 15;
+          const rawLimit = Number(req.query.limit || 15);
+          const PAGE_SIZE = Number.isFinite(rawLimit)
+            ? Math.max(1, Math.min(1000, Math.round(rawLimit)))
+            : 15;
           const pageCount = Math.max(0, Math.ceil(scored.length / PAGE_SIZE));
           const slice = scored.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
           const items: Array<Record<string, unknown>> = [];

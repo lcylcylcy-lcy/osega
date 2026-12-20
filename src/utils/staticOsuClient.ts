@@ -96,24 +96,83 @@ function parseOsuHeaderQuick(text: string, filename: string): OsuUnpackedDiff {
   };
 }
 
+function mapSayobotList(raw: unknown, mode: 0 | 1 | 'all'): OsuBeatmapSet[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const list = (raw as { data?: unknown }).data;
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((item: Record<string, unknown>) => {
+      const sid = Number(item.sid || item.id || 0);
+      if (!sid) return null;
+      const modesMask = Number(item.modes || 0);
+      const isTaiko = Boolean(modesMask & 2);
+      const statusNum = Number(item.approved ?? 0);
+      const statusStr =
+        statusNum === 1 || statusNum === 2
+          ? 'ranked'
+          : statusNum === 4
+            ? 'loved'
+            : statusNum === 3
+              ? 'qualified'
+              : 'pending';
+      return {
+        id: sid,
+        title: String(item.titleU || item.title || 'Unknown Title'),
+        titleAscii: String(item.title || ''),
+        artist: String(item.artistU || item.artist || 'Unknown Artist'),
+        creator: String(item.creator || 'Mapper'),
+        bpm: Number(item.bpm || 120),
+        status: statusStr,
+        favouriteCount: Number(item.favourite_count || 0),
+        playCount: Number(item.play_count || 0),
+        coverUrl: `https://cdn.sayobot.cn:25225/beatmaps/${sid}/covers/cover.jpg`,
+        previewUrl: `https://b.ppy.sh/preview/${sid}.mp3`,
+        beatmaps: [
+          {
+            id: sid,
+            version: isTaiko ? 'Taiko' : mode === 1 ? 'Taiko' : 'Standard',
+            stars: Number(item.star || 0),
+            ar: 9,
+            od: 6,
+            cs: 4,
+            hp: 5,
+            bpm: Number(item.bpm || 120),
+            length: Number(item.length || 0),
+            modeInt: isTaiko ? 1 : 0,
+          },
+        ],
+      } as OsuBeatmapSet;
+    })
+    .filter((x): x is OsuBeatmapSet => Boolean(x));
+}
+
 export async function searchOsuDirect(
   query: string,
   status: 'ranked' | 'loved' | 'all',
   limit = 24,
-  offset = 0
+  offset = 0,
+  mode: 0 | 1 | 'all' = 0
 ): Promise<OsuBeatmapSet[]> {
   const mappedStatus = status === 'ranked' ? '1' : status === 'loved' ? '4' : '';
   const params = new URLSearchParams();
   if (query.trim()) params.set('q', query.trim());
-  params.set('mode', '0');
+  if (mode !== 'all') params.set('mode', String(mode));
   if (mappedStatus) params.set('status', mappedStatus);
   params.set('offset', String(Math.max(0, offset)));
   params.set('limit', String(limit));
   params.set('amount', String(limit));
 
+  const neriParams = new URLSearchParams();
+  if (query.trim()) neriParams.set('q', query.trim());
+  if (mode !== 'all') neriParams.set('m', String(mode));
+  if (mappedStatus) neriParams.set('s', mappedStatus);
+  neriParams.set('ps', String(limit));
+  neriParams.set('p', String(Math.floor(Math.max(0, offset) / Math.max(1, limit))));
+
   const endpoints = [
     `https://osu.direct/api/v2/search?${params.toString()}`,
     `https://catboy.best/api/v2/search?${params.toString()}`,
+    `https://api.nerinyan.moe/search?${neriParams.toString()}`,
   ];
 
   let data: unknown = null;
@@ -138,16 +197,44 @@ export async function searchOsuDirect(
     }
   }
 
+  // Fallback mirror: Sayobot (massive Asian/Anime/Vocaloid/Taiko mirror)
+  if (!Array.isArray(data) || data.length === 0) {
+    try {
+      const sMode = mode === 1 ? 2 : mode === 'all' ? 3 : 1; // 1=std, 2=taiko, 3=std|taiko
+      const sClass = status === 'ranked' ? 1 : status === 'loved' ? 4 : 0xffffffff;
+      const sType = query.trim() ? 4 : 2;
+      const sayoUrl = `https://api.sayobot.cn/beatmaplist?L=${limit}&O=${Math.max(0, offset)}&T=${sType}&K=${encodeURIComponent(query.trim())}&M=${sMode}&C=${sClass}`;
+      const res = await fetch(sayoUrl, { referrerPolicy: 'no-referrer' });
+      if (res.ok) {
+        const parsed = await res.json();
+        const mapped = mapSayobotList(parsed, mode);
+        if (mapped.length > 0) return mapped;
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
   if (!Array.isArray(data)) {
-    throw new Error(`無法連線至 osu! 公開鏡像曲庫（${lastError || '請檢查網路連線'}）`);
+    throw new Error(`無法連線至網路曲庫（${lastError || '請檢查網路連線'}）`);
   }
 
   return data.map((set: Record<string, unknown>) => {
     const covers = (set.covers as Record<string, string> | undefined) || {};
     const beatmaps = Array.isArray(set.beatmaps) ? (set.beatmaps as Record<string, unknown>[]) : [];
-    const sortedDiffs = beatmaps
-      .filter((b) => Number(b.mode_int) === 0)
-      .sort((a, b) => Number(a.difficulty_rating || 0) - Number(b.difficulty_rating || 0))
+    const filteredDiffs =
+      mode === 'all'
+        ? beatmaps.filter((b) => Number(b.mode_int) === 1 || Number(b.mode_int) === 0)
+        : beatmaps.filter((b) => Number(b.mode_int) === mode);
+    const sortedDiffs = (filteredDiffs.length > 0 ? filteredDiffs : beatmaps)
+      .sort((a, b) => {
+        if (mode === 'all') {
+          const aTaiko = Number(a.mode_int) === 1 ? 0 : 1;
+          const bTaiko = Number(b.mode_int) === 1 ? 0 : 1;
+          if (aTaiko !== bTaiko) return aTaiko - bTaiko;
+        }
+        return Number(a.difficulty_rating || 0) - Number(b.difficulty_rating || 0);
+      })
       .map((b) => ({
         id: Number(b.id),
         version: String(b.version || ''),
@@ -186,6 +273,7 @@ export async function unpackOsuSetStatic(setId: string | number): Promise<Cached
   const mirrors = [
     `https://osu.direct/api/d/${encodeURIComponent(cleanId)}`,
     `https://api.nerinyan.moe/d/${encodeURIComponent(cleanId)}?noVideo=1`,
+    `https://dl.sayobot.cn/beatmaps/download/novideo/${encodeURIComponent(cleanId)}`,
   ];
 
   let buf: ArrayBuffer | null = null;

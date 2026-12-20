@@ -22,9 +22,20 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type { CustomSkinDoc, SkinAssets, SkinBgMode } from '../types/rhythm';
+import type { CustomSkinDoc, SkinAssets, SkinBgMode, SkinTargetGame, TaikoSkinColors } from '../types/rhythm';
+import { DEFAULT_TAIKO_THEME, SKIN_TARGET_GAME_OPTIONS } from '../utils/skins';
 
-type PartKey = 'tap' | 'critical' | 'flick' | 'slide' | 'background';
+type PartKey =
+  | 'tap'
+  | 'critical'
+  | 'flick'
+  | 'slide'
+  | 'background'
+  | 'osuCircle'
+  | 'osuCursor'
+  | 'don'
+  | 'kat'
+  | 'taikoBg';
 type PaintTool = 'brush' | 'eraser' | 'fill' | 'line' | 'rect' | 'circle' | 'eyedropper';
 type TransformHandle = 'move' | 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
@@ -45,14 +56,71 @@ interface PartMeta {
   hint: string;
   width: number;
   height: number;
+  games: SkinTargetGame[];
 }
 
-const PART_SPECS: PartMeta[] = [
-  { key: 'tap', label: '一般鍵', hint: '青色標準點擊音符 (建議保留透明背景)', width: 256, height: 96 },
-  { key: 'critical', label: '暴擊金鍵', hint: '金色高分關鍵音符', width: 256, height: 96 },
-  { key: 'flick', label: '滑動鍵+箭頭', hint: '上方預留區域可繪製專屬滑動方向箭頭', width: 256, height: 128 },
-  { key: 'slide', label: '長條頭尾', hint: '滑條/長押音符頭尾外觀', width: 256, height: 96 },
-  { key: 'background', label: '舞台背景', hint: '16:9 遊玩背景圖（需切換為「自訂背景」生效）', width: 480, height: 270 },
+const ALL_PART_SPECS: PartMeta[] = [
+  { key: 'tap', label: '一般鍵', hint: '青色標準點擊音符 (透明背景)', width: 256, height: 96, games: ['all', 'sekai'] },
+  { key: 'critical', label: '暴擊金鍵', hint: '金色關鍵高分音符', width: 256, height: 96, games: ['all', 'sekai'] },
+  { key: 'flick', label: '滑動鍵', hint: '上方預留空間繪製箭頭', width: 256, height: 128, games: ['all', 'sekai'] },
+  { key: 'slide', label: '長條頭尾', hint: '長押/滑條頭尾外觀', width: 256, height: 96, games: ['all', 'sekai'] },
+  { key: 'osuCircle', label: '圓圈音符', hint: '正圓形 osu! 打擊圈 (透明背景)', width: 256, height: 256, games: ['osu'] },
+  { key: 'osuCursor', label: '游標', hint: '置中繪製游標圖案', width: 160, height: 160, games: ['osu'] },
+  { key: 'don', label: '咚 (Don)', hint: '太鼓紅面正圓音符 (透明背景)', width: 224, height: 224, games: ['all', 'taiko'] },
+  { key: 'kat', label: '咔 (Kat)', hint: '太鼓藍邊正圓音符 (透明背景)', width: 224, height: 224, games: ['all', 'taiko'] },
+  { key: 'taikoBg', label: '太鼓舞台', hint: '太鼓下半部專屬舞台背景', width: 480, height: 270, games: ['taiko'] },
+  { key: 'background', label: '舞台背景', hint: '16:9 遊玩背景圖', width: 480, height: 270, games: ['all', 'sekai', 'osu'] },
+];
+
+const TAIKO_COLOR_PRESETS = [
+  {
+    name: '神社朱紅',
+    don: '#F0462D',
+    kat: '#60C9D4',
+    headerTop: '#7E1C1C',
+    headerBottom: '#581115',
+    stageTop: '#1A0708',
+    stageMid: '#7C2017',
+    stageBottom: '#3B0E0B',
+    scorePanelTop: '#F04E2C',
+    scorePanelBottom: '#C92519',
+  },
+  {
+    name: '夜櫻粉紫',
+    don: '#FB7185',
+    kat: '#C084FC',
+    headerTop: '#8C2D53',
+    headerBottom: '#571A34',
+    stageTop: '#240B1A',
+    stageMid: '#5E1E42',
+    stageBottom: '#2B0D1D',
+    scorePanelTop: '#EC4899',
+    scorePanelBottom: '#BE185D',
+  },
+  {
+    name: '深海琉璃',
+    don: '#FB7185',
+    kat: '#2DD4BF',
+    headerTop: '#0B4A61',
+    headerBottom: '#062C3C',
+    stageTop: '#021520',
+    stageMid: '#07455E',
+    stageBottom: '#052A33',
+    scorePanelTop: '#0891B2',
+    scorePanelBottom: '#0F766E',
+  },
+  {
+    name: '賽博紫青',
+    don: '#F43F5E',
+    kat: '#22D3EE',
+    headerTop: '#160B36',
+    headerBottom: '#08182E',
+    stageTop: '#05020F',
+    stageMid: '#1C0D42',
+    stageBottom: '#052236',
+    scorePanelTop: '#7C3AED',
+    scorePanelBottom: '#2563EB',
+  },
 ];
 
 const QUICK_SWATCHES = [
@@ -173,13 +241,31 @@ function renderPartReference(
   ctx.save();
   ctx.globalAlpha = opacity;
 
-  if (part === 'background') {
-    // Draw subtle SEKAI perspective lane guide so user sees where notes fall
+  if (part === 'background' || part === 'taikoBg') {
     const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, '#0f172a');
-    grad.addColorStop(1, '#1e1b4b');
+    grad.addColorStop(0, part === 'taikoBg' ? '#4E1510' : '#0f172a');
+    grad.addColorStop(1, part === 'taikoBg' ? '#1A0708' : '#1e1b4b');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
+
+    if (part === 'taikoBg') {
+      // Draw Taiko lane & drum placement guide
+      ctx.fillStyle = 'rgba(47, 48, 51, 0.72)';
+      ctx.fillRect(0, h * 0.2, w, h * 0.24);
+      ctx.strokeStyle = '#F59E0B';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.arc(w / 2, h * 0.74, h * 0.28, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#FDE68A';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('上方軌道 · 下方鼓面位置參考（輸出不保留框線）', w / 2, h * 0.13);
+      ctx.restore();
+      return;
+    }
 
     const cx = w / 2;
     const topY = h * 0.1;
@@ -214,14 +300,61 @@ function renderPartReference(
     return;
   }
 
-  // Note reference shapes
+  if (part === 'osuCircle' || part === 'don' || part === 'kat') {
+    const cx = w / 2;
+    const cy = h / 2;
+    const r = Math.min(w, h) * 0.42;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = part === 'don' ? '#F0462D' : part === 'kat' ? '#60C9D4' : '#38BDF8';
+    ctx.fill();
+    ctx.lineWidth = Math.max(8, r * 0.14);
+    ctx.strokeStyle = part === 'osuCircle' ? '#FFFFFF' : '#F8F3E6';
+    ctx.stroke();
+    if (part === 'don' || part === 'kat') {
+      ctx.fillStyle = '#111111';
+      ctx.beginPath();
+      ctx.arc(cx - r * 0.28, cy - r * 0.08, r * 0.1, 0, Math.PI * 2);
+      ctx.arc(cx + r * 0.28, cy - r * 0.08, r * 0.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#111111';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(cx - r * 0.12, cy + r * 0.08, r * 0.12, 0.1 * Math.PI, 0.95 * Math.PI);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx + r * 0.12, cy + r * 0.08, r * 0.12, 0.05 * Math.PI, 0.9 * Math.PI);
+      ctx.stroke();
+    }
+    ctx.restore();
+    return;
+  }
+
+  if (part === 'osuCursor') {
+    const cx = w / 2;
+    const cy = h / 2;
+    const r = Math.min(w, h) * 0.34;
+    ctx.strokeStyle = '#38BDF8';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.28, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  // SEKAI note reference shapes
   const isFlick = part === 'flick';
   const noteY = isFlick ? h * 0.56 : h * 0.18;
   const noteH = isFlick ? h * 0.34 : h * 0.64;
   const noteX = 16;
   const noteW = w - 32;
 
-  const fillMap: Record<Exclude<PartKey, 'background'>, string> = {
+  const fillMap: Record<'tap' | 'critical' | 'flick' | 'slide', string> = {
     tap: '#14E6D3',
     critical: '#FACC15',
     flick: '#FF3E8A',
@@ -277,7 +410,6 @@ function renderPartReference(
 export const SkinWorkshop: React.FC<SkinWorkshopProps> = ({
   initialSkin,
   user,
-  onSignIn,
   onSaveLocal,
   onPublishShop,
   onClose,
@@ -285,20 +417,35 @@ export const SkinWorkshop: React.FC<SkinWorkshopProps> = ({
   const [skinId] = useState<string>(
     () => initialSkin?.id || `skin_${Date.now().toString(36)}`
   );
+  const [targetGame, setTargetGame] = useState<SkinTargetGame>(
+    initialSkin?.targetGame || 'all'
+  );
   const [name, setName] = useState(initialSkin?.name || '我的自繪皮膚');
   const [description, setDescription] = useState(
     initialSkin?.description || '於皮膚工坊手繪製作的原創主題外觀'
   );
-  const [price, setPrice] = useState<number>(initialSkin?.price ?? 120);
+  const [price, setPrice] = useState<number>(Math.min(300, initialSkin?.price ?? 60));
   const [bgMode, setBgMode] = useState<SkinBgMode>(initialSkin?.bgMode || 'follow_song');
   const [assets, setAssets] = useState<SkinAssets>(() => ({ ...(initialSkin?.assets || {}) }));
-  const [colors, setColors] = useState(() =>
+  const [colors, setColors] = useState<{
+    sekai: CustomSkinDoc['sekai'];
+    osu: CustomSkinDoc['osu'];
+    taiko: TaikoSkinColors;
+  }>(() =>
     initialSkin
-      ? { sekai: { ...initialSkin.sekai }, osu: { ...initialSkin.osu } }
-      : createEmptyColors()
+      ? {
+          sekai: { ...initialSkin.sekai },
+          osu: { ...initialSkin.osu },
+          taiko: { ...DEFAULT_TAIKO_THEME, ...(initialSkin.taiko || {}) },
+        }
+      : { ...createEmptyColors(), taiko: { ...DEFAULT_TAIKO_THEME } }
   );
 
-  const [activePart, setActivePart] = useState<PartKey>('tap');
+  const visibleParts = ALL_PART_SPECS.filter((p) => p.games.includes(targetGame));
+  const [activePart, setActivePart] = useState<PartKey>(() => {
+    const initGame = initialSkin?.targetGame || 'all';
+    return initGame === 'osu' ? 'osuCircle' : initGame === 'taiko' ? 'don' : 'tap';
+  });
   const [tool, setTool] = useState<PaintTool>('brush');
   const [brushSize, setBrushSize] = useState<number>(8);
   const [color, setColor] = useState<string>('#14E6D3');
@@ -329,13 +476,35 @@ export const SkinWorkshop: React.FC<SkinWorkshopProps> = ({
     flick: [],
     slide: [],
     background: [],
+    osuCircle: [],
+    osuCursor: [],
+    don: [],
+    kat: [],
+    taikoBg: [],
   });
   const isDrawingRef = useRef(false);
   const startPtRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const lastPtRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
-  const spec = PART_SPECS.find((p) => p.key === activePart) || PART_SPECS[0];
+  const spec =
+    visibleParts.find((p) => p.key === activePart) ||
+    visibleParts[0] ||
+    ALL_PART_SPECS[0];
+
+  const handleSelectTargetGame = (nextGame: SkinTargetGame) => {
+    if (nextGame === targetGame) return;
+    if (pendingImport) {
+      commitPendingImport(pendingImport);
+    } else {
+      exportPartToAssets(activePart);
+    }
+    setTargetGame(nextGame);
+    const nextParts = ALL_PART_SPECS.filter((p) => p.games.includes(nextGame));
+    if (!nextParts.some((p) => p.key === activePart)) {
+      setActivePart(nextParts[0].key);
+    }
+  };
 
   const exportPartToAssets = useCallback((part: PartKey): SkinAssets => {
     const canvas = drawCanvasRef.current;
@@ -353,7 +522,7 @@ export const SkinWorkshop: React.FC<SkinWorkshopProps> = ({
     const nextAssets: SkinAssets = { ...assetsRef.current };
     if (!hasPixel) {
       delete nextAssets[part];
-    } else if (part === 'background') {
+    } else if (part === 'background' || part === 'taikoBg') {
       const webp = canvas.toDataURL('image/webp', 0.72);
       nextAssets[part] =
         webp.startsWith('data:image/webp') && webp.length < 155000
@@ -664,7 +833,7 @@ export const SkinWorkshop: React.FC<SkinWorkshopProps> = ({
         const natH = Math.max(1, img.height);
         let dw = cw;
         let dh = ch;
-        if (activePart === 'background') {
+        if (activePart === 'background' || activePart === 'taikoBg') {
           const scale = Math.max(cw / natW, ch / natH);
           dw = natW * scale;
           dh = natH * scale;
@@ -769,7 +938,7 @@ export const SkinWorkshop: React.FC<SkinWorkshopProps> = ({
     setPendingImport((prev) => {
       if (!prev) return null;
       const scale =
-        activePart === 'background'
+        activePart === 'background' || activePart === 'taikoBg'
           ? Math.max(spec.width / prev.natW, spec.height / prev.natH)
           : Math.min((spec.width - 16) / prev.natW, (spec.height - 16) / prev.natH);
       const dw = prev.natW * scale;
@@ -798,9 +967,10 @@ export const SkinWorkshop: React.FC<SkinWorkshopProps> = ({
       id: skinId,
       name: name.trim() || '我的自繪皮膚',
       description: description.trim() || '於皮膚工坊手繪製作的原創皮膚',
-      price: Math.max(0, Math.min(1000, Math.round(price || 0))),
-      authorId: user?.uid || 'local_creator',
-      authorName: user?.displayName || '我 (本地創作)',
+      price: Math.max(0, Math.min(300, Math.round(price || 0))),
+      targetGame,
+      authorId: user?.uid || 'guest_local',
+      authorName: user?.displayName || '匿名創作者',
       themeStyle: 'custom',
       bgMode,
       assets: latestAssets,
@@ -812,14 +982,19 @@ export const SkinWorkshop: React.FC<SkinWorkshopProps> = ({
         laneHighlight: `${colors.sekai.judgeLine}40`,
       },
       osu: {
-        comboColors: [
-          colors.sekai.flickFill,
-          colors.sekai.tapFill,
-          colors.sekai.critFill,
-          colors.sekai.slideFill,
-        ],
-        ringBorder: '#FFFFFF',
-        sliderTrack: 'rgba(15, 23, 42, 0.92)',
+        ...colors.osu,
+        comboColors:
+          colors.osu.comboColors?.length > 0
+            ? colors.osu.comboColors
+            : [
+                colors.sekai.flickFill,
+                colors.sekai.tapFill,
+                colors.sekai.critFill,
+                colors.sekai.slideFill,
+              ],
+      },
+      taiko: {
+        ...colors.taiko,
       },
       purchasesCount: initialSkin?.purchasesCount || 0,
       isPublic: true,
@@ -835,14 +1010,10 @@ export const SkinWorkshop: React.FC<SkinWorkshopProps> = ({
   const handlePublish = async () => {
     setStatusMsg(null);
     const doc = buildSkinDoc();
-    if (!doc.assets.tap && !doc.assets.critical && !doc.assets.flick && !doc.assets.slide && !doc.assets.background) {
-      setStatusMsg({ type: 'err', text: '請至少繪製或匯入一個部件圖片再上架！' });
-      return;
-    }
     try {
       setSavingShop(true);
       await onPublishShop(doc);
-      setStatusMsg({ type: 'ok', text: '皮膚已成功上架至商店，其他玩家現在可以用金幣購買！' });
+      setStatusMsg({ type: 'ok', text: '已公開上架至商店（無需登入），其他玩家現在可以使用！' });
     } catch (err) {
       setStatusMsg({
         type: 'err',
@@ -903,9 +1074,28 @@ export const SkinWorkshop: React.FC<SkinWorkshopProps> = ({
         <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-5 items-start">
           {/* LEFT: Part Selector + Paint Toolbar + Canvas */}
           <div className="space-y-3.5">
-            {/* Component Tabs */}
+            {/* Target Game Version Selector */}
+            <div className="bg-[#111521] border border-white/10 rounded-2xl p-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-300 pl-2">製作目標遊戲</span>
+              <div className="ios-segmented flex items-center">
+                {SKIN_TARGET_GAME_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => handleSelectTargetGame(opt.id)}
+                    className={`ios-segment-btn px-3 h-[30px] text-[12px] whitespace-nowrap ${
+                      targetGame === opt.id ? 'ios-segment-btn-active' : ''
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Component Tabs for selected game */}
             <div className="flex flex-wrap gap-1.5 p-1.5 bg-[#111521] border border-white/10 rounded-2xl">
-              {PART_SPECS.map((p) => {
+              {visibleParts.map((p) => {
                 const active = activePart === p.key;
                 const hasCustom = Boolean(assets[p.key]);
                 return (
@@ -913,7 +1103,7 @@ export const SkinWorkshop: React.FC<SkinWorkshopProps> = ({
                     key={p.key}
                     type="button"
                     onClick={() => switchPart(p.key)}
-                    className={`flex-1 min-w-[92px] h-10 px-2.5 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                    className={`flex-1 min-w-[82px] h-10 px-2.5 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap ${
                       active
                         ? 'bg-teal-500 text-slate-950'
                         : 'bg-white/[0.03] text-slate-300 hover:bg-white/10'
@@ -1147,7 +1337,12 @@ export const SkinWorkshop: React.FC<SkinWorkshopProps> = ({
                 ref={canvasBoxRef}
                 className="relative w-full select-none"
                 style={{
-                  maxWidth: activePart === 'background' ? '560px' : '460px',
+                  maxWidth:
+                    activePart === 'background' || activePart === 'taikoBg'
+                      ? '560px'
+                      : activePart === 'osuCircle' || activePart === 'osuCursor' || activePart === 'don' || activePart === 'kat'
+                        ? '320px'
+                        : '460px',
                   aspectRatio: `${spec.width} / ${spec.height}`,
                 }}
               >
@@ -1241,107 +1436,246 @@ export const SkinWorkshop: React.FC<SkinWorkshopProps> = ({
 
           {/* RIGHT: Preview + Background Mode + Colors + Publish Form */}
           <div className="space-y-4">
-            {/* Live Stage Preview */}
+            {/* Live Stage Preview (adapts to selected targetGame!) */}
             <div className="bg-[#111521] border border-white/10 rounded-2xl p-4 space-y-2.5">
-              <div className="text-xs font-semibold text-white">即時實戰效果預覽</div>
-              <div className="relative h-40 rounded-xl overflow-hidden border border-white/10 bg-[#090b16] flex items-center justify-center">
-                {bgMode === 'custom' && assets.background ? (
-                  <img
-                    src={assets.background}
-                    alt="自訂背景"
-                    className="absolute inset-0 w-full h-full object-cover opacity-55"
-                  />
-                ) : (
-                  <div className="absolute inset-0 bg-gradient-to-b from-slate-900 via-indigo-950/60 to-slate-950 flex items-center justify-center text-[11px] text-slate-500">
-                    {bgMode === 'follow_song' ? '遊玩時顯示歌曲封面背景' : '尚未繪製/匯入背景圖'}
-                  </div>
-                )}
+              <div className="text-xs font-semibold text-white">
+                {targetGame === 'taiko'
+                  ? '太鼓即時實戰預覽'
+                  : targetGame === 'osu'
+                    ? 'osu! 即時實戰預覽'
+                    : '即時實戰效果預覽'}
+              </div>
 
-                {/* Mini lane & judgement line */}
+              {targetGame === 'taiko' ? (
                 <div
-                  className="relative w-56 h-36 flex flex-col justify-between py-3 px-4"
+                  className="relative h-44 rounded-xl overflow-hidden border border-white/10 flex flex-col justify-between"
                   style={{
-                    background:
-                      'linear-gradient(180deg, rgba(14,19,32,0.55) 0%, rgba(14,19,32,0.86) 100%)',
-                    clipPath: 'polygon(22% 0%, 78% 0%, 100% 100%, 0% 100%)',
+                    background: `linear-gradient(180deg, ${colors.taiko.headerTop} 0%, ${colors.taiko.stageMid} 60%, ${colors.taiko.stageBottom} 100%)`,
                   }}
                 >
-                  <div className="grid grid-cols-3 gap-2 items-center mt-2">
-                    <PreviewPart imgUrl={assets.tap} fallbackColor={colors.sekai.tapFill} label="TAP" />
-                    <PreviewPart imgUrl={assets.critical} fallbackColor={colors.sekai.critFill} label="CRIT" />
-                    <PreviewPart imgUrl={assets.flick} fallbackColor={colors.sekai.flickFill} label="FLICK" />
-                  </div>
-                  <div className="flex justify-center">
-                    <PreviewPart imgUrl={assets.slide} fallbackColor={colors.sekai.slideFill} label="SLIDE" />
-                  </div>
+                  {assets.taikoBg && (
+                    <img
+                      src={assets.taikoBg}
+                      alt="太鼓舞台"
+                      className="absolute inset-0 w-full h-full object-cover opacity-55"
+                    />
+                  )}
                   <div
-                    className="h-1 w-full rounded-full"
-                    style={{ backgroundColor: colors.sekai.judgeLine }}
-                  />
+                    className="relative mt-6 h-12 w-full flex items-center px-3 gap-3 border-y-2 border-black"
+                    style={{ backgroundColor: colors.taiko.laneBg }}
+                  >
+                    <div
+                      className="w-8 h-8 rounded-full border-2 border-[#F8F3E6] flex items-center justify-center shrink-0 overflow-hidden"
+                      style={{ backgroundColor: colors.taiko.donColor }}
+                    >
+                      {assets.don ? (
+                        <img src={assets.don} alt="don" className="w-full h-full object-contain" />
+                      ) : (
+                        <span className="text-[10px] font-black text-black">ω</span>
+                      )}
+                    </div>
+                    <div
+                      className="w-8 h-8 rounded-full border-2 border-[#F8F3E6] flex items-center justify-center shrink-0 overflow-hidden"
+                      style={{ backgroundColor: colors.taiko.katColor }}
+                    >
+                      {assets.kat ? (
+                        <img src={assets.kat} alt="kat" className="w-full h-full object-contain" />
+                      ) : (
+                        <span className="text-[10px] font-black text-black">ω</span>
+                      )}
+                    </div>
+                    <div
+                      className="w-10 h-10 rounded-full border-2 border-amber-200 flex items-center justify-center shrink-0 overflow-hidden"
+                      style={{ backgroundColor: colors.taiko.donColor }}
+                    >
+                      {assets.don ? (
+                        <img src={assets.don} alt="big don" className="w-full h-full object-contain" />
+                      ) : (
+                        <span className="text-xs font-black text-black">ω</span>
+                      )}
+                    </div>
+                  </div>
+                  {/* Miniature realistic drum (text-free) */}
+                  <div className="relative mx-auto mb-2 w-20 h-20 rounded-full border-4 border-amber-700 bg-gradient-to-br from-[#F8F2E2] to-[#C8A878] shadow-xl flex items-center justify-center">
+                    <div className="w-14 h-14 rounded-full border border-black/15 bg-gradient-to-br from-[#FFFDF5] to-[#DFCAA1]" />
+                  </div>
                 </div>
-              </div>
+              ) : targetGame === 'osu' ? (
+                <div className="relative h-40 rounded-xl overflow-hidden border border-white/10 bg-[#090b16] flex items-center justify-center gap-4">
+                  {bgMode === 'custom' && assets.background && (
+                    <img
+                      src={assets.background}
+                      alt="自訂背景"
+                      className="absolute inset-0 w-full h-full object-cover opacity-55"
+                    />
+                  )}
+                  {(colors.osu.comboColors || ['#38BDF8', '#C084FC', '#FACC15']).slice(0, 3).map((cc, i) => (
+                    <div
+                      key={i}
+                      className="relative w-12 h-12 rounded-full border-4 border-white shadow-lg flex items-center justify-center font-black text-white text-sm overflow-hidden"
+                      style={{ backgroundColor: cc }}
+                    >
+                      {assets.osuCircle ? (
+                        <img src={assets.osuCircle} alt="osu" className="w-full h-full object-contain" />
+                      ) : (
+                        i + 1
+                      )}
+                    </div>
+                  ))}
+                  {assets.osuCursor && (
+                    <img
+                      src={assets.osuCursor}
+                      alt="cursor"
+                      className="absolute right-4 bottom-4 w-8 h-8 object-contain drop-shadow"
+                    />
+                  )}
+                </div>
+              ) : (
+                <div className="relative h-40 rounded-xl overflow-hidden border border-white/10 bg-[#090b16] flex items-center justify-center">
+                  {bgMode === 'custom' && assets.background ? (
+                    <img
+                      src={assets.background}
+                      alt="自訂背景"
+                      className="absolute inset-0 w-full h-full object-cover opacity-55"
+                    />
+                  ) : (
+                    <div className="absolute inset-0 bg-gradient-to-b from-slate-900 via-indigo-950/60 to-slate-950 flex items-center justify-center text-[11px] text-slate-500">
+                      {bgMode === 'follow_song' ? '遊玩時顯示歌曲封面背景' : '尚未繪製/匯入背景圖'}
+                    </div>
+                  )}
+                  <div
+                    className="relative w-56 h-36 flex flex-col justify-between py-3 px-4"
+                    style={{
+                      background:
+                        'linear-gradient(180deg, rgba(14,19,32,0.55) 0%, rgba(14,19,32,0.86) 100%)',
+                      clipPath: 'polygon(22% 0%, 78% 0%, 100% 100%, 0% 100%)',
+                    }}
+                  >
+                    <div className="grid grid-cols-3 gap-2 items-center mt-2">
+                      <PreviewPart imgUrl={assets.tap} fallbackColor={colors.sekai.tapFill} label="TAP" />
+                      <PreviewPart imgUrl={assets.critical} fallbackColor={colors.sekai.critFill} label="CRIT" />
+                      <PreviewPart imgUrl={assets.flick} fallbackColor={colors.sekai.flickFill} label="FLICK" />
+                    </div>
+                    <div className="flex justify-center">
+                      <PreviewPart imgUrl={assets.slide} fallbackColor={colors.sekai.slideFill} label="SLIDE" />
+                    </div>
+                    <div
+                      className="h-1 w-full rounded-full"
+                      style={{ backgroundColor: colors.sekai.judgeLine }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Background Mode & Palette */}
+            {/* Background Mode & Game-Specific Palette */}
             <div className="bg-[#111521] border border-white/10 rounded-2xl p-4 space-y-3">
-              <div className="text-xs font-semibold text-white">舞台背景模式</div>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setBgMode('follow_song')}
-                  className={`h-10 rounded-xl text-xs font-semibold border transition-colors ${
-                    bgMode === 'follow_song'
-                      ? 'bg-teal-500/20 border-teal-400 text-teal-200'
-                      : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  跟隨歌曲封面
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBgMode('custom')}
-                  className={`h-10 rounded-xl text-xs font-semibold border transition-colors ${
-                    bgMode === 'custom'
-                      ? 'bg-pink-500/20 border-pink-400 text-pink-200'
-                      : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
-                  }`}
-                >
-                  使用自繪/匯入背景
-                </button>
-              </div>
-
-              <div className="pt-2 border-t border-white/10 space-y-2">
-                <div className="text-xs font-semibold text-white">判定線 / 長條輔助配色</div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {COLOR_THEME_PRESETS.map((pr) => (
+              {targetGame !== 'taiko' && (
+                <>
+                  <div className="text-xs font-semibold text-white">舞台背景模式</div>
+                  <div className="grid grid-cols-2 gap-1.5">
                     <button
-                      key={pr.name}
                       type="button"
-                      onClick={() =>
-                        setColors((prev) => ({
-                          ...prev,
-                          sekai: {
-                            ...prev.sekai,
-                            tapFill: pr.tap,
-                            critFill: pr.crit,
-                            flickFill: pr.flick,
-                            slideFill: pr.slide,
-                            judgeLine: pr.judge,
-                          },
-                        }))
-                      }
-                      className="h-8 px-2.5 rounded-lg bg-white/5 hover:bg-white/10 text-[11px] text-slate-200 flex items-center justify-between"
+                      onClick={() => setBgMode('follow_song')}
+                      className={`h-10 rounded-xl text-xs font-semibold border transition-colors ${
+                        bgMode === 'follow_song'
+                          ? 'bg-teal-500/20 border-teal-400 text-teal-200'
+                          : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
+                      }`}
                     >
-                      <span>{pr.name}</span>
-                      <span className="flex gap-1">
-                        <span className="w-2.5 h-2.5 rounded-sm" style={{ background: pr.tap }} />
-                        <span className="w-2.5 h-2.5 rounded-sm" style={{ background: pr.crit }} />
-                        <span className="w-2.5 h-2.5 rounded-sm" style={{ background: pr.flick }} />
-                      </span>
+                      跟隨歌曲封面
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => setBgMode('custom')}
+                      className={`h-10 rounded-xl text-xs font-semibold border transition-colors ${
+                        bgMode === 'custom'
+                          ? 'bg-pink-500/20 border-pink-400 text-pink-200'
+                          : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      使用自訂背景
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {targetGame === 'taiko' ? (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-white">太鼓專屬配色主題</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {TAIKO_COLOR_PRESETS.map((pr) => (
+                      <button
+                        key={pr.name}
+                        type="button"
+                        onClick={() =>
+                          setColors((prev) => ({
+                            ...prev,
+                            taiko: {
+                              ...prev.taiko,
+                              donColor: pr.don,
+                              katColor: pr.kat,
+                              headerTop: pr.headerTop,
+                              headerBottom: pr.headerBottom,
+                              stageTop: pr.stageTop,
+                              stageMid: pr.stageMid,
+                              stageBottom: pr.stageBottom,
+                              scorePanelTop: pr.scorePanelTop,
+                              scorePanelBottom: pr.scorePanelBottom,
+                            },
+                          }))
+                        }
+                        className="h-9 px-2.5 rounded-lg bg-white/5 hover:bg-white/10 text-[11px] text-slate-200 flex items-center justify-between"
+                      >
+                        <span>{pr.name}</span>
+                        <span className="flex gap-1">
+                          <span className="w-3 h-3 rounded-full" style={{ background: pr.don }} />
+                          <span className="w-3 h-3 rounded-full" style={{ background: pr.kat }} />
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="pt-2 border-t border-white/10 space-y-2">
+                  <div className="text-xs font-semibold text-white">
+                    {targetGame === 'osu' ? 'Combo 圓圈配色' : '判定線 / 音符輔助配色'}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {COLOR_THEME_PRESETS.map((pr) => (
+                      <button
+                        key={pr.name}
+                        type="button"
+                        onClick={() =>
+                          setColors((prev) => ({
+                            ...prev,
+                            sekai: {
+                              ...prev.sekai,
+                              tapFill: pr.tap,
+                              critFill: pr.crit,
+                              flickFill: pr.flick,
+                              slideFill: pr.slide,
+                              judgeLine: pr.judge,
+                            },
+                            osu: {
+                              ...prev.osu,
+                              comboColors: [pr.flick, pr.tap, pr.crit, pr.slide],
+                            },
+                          }))
+                        }
+                        className="h-8 px-2.5 rounded-lg bg-white/5 hover:bg-white/10 text-[11px] text-slate-200 flex items-center justify-between"
+                      >
+                        <span>{pr.name}</span>
+                        <span className="flex gap-1">
+                          <span className="w-2.5 h-2.5 rounded-sm" style={{ background: pr.tap }} />
+                          <span className="w-2.5 h-2.5 rounded-sm" style={{ background: pr.crit }} />
+                          <span className="w-2.5 h-2.5 rounded-sm" style={{ background: pr.flick }} />
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Skin Info & Shop Price */}
@@ -1381,39 +1715,17 @@ export const SkinWorkshop: React.FC<SkinWorkshopProps> = ({
                 <input
                   type="range"
                   min={0}
-                  max={600}
-                  step={20}
+                  max={300}
+                  step={10}
                   value={price}
                   onChange={(e) => setPrice(Number(e.target.value))}
                   className="w-full accent-amber-400"
                 />
               </div>
 
-              {!user && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void onSignIn()
-                      .then((signed) => {
-                        if (signed) {
-                          setStatusMsg({
-                            type: 'ok',
-                            text: 'Google 登入成功！現在可以點上方「上架到商店」發布皮膚。',
-                          });
-                        }
-                      })
-                      .catch((err) => {
-                        setStatusMsg({
-                          type: 'err',
-                          text: err instanceof Error ? err.message : String(err),
-                        });
-                      });
-                  }}
-                  className="w-full h-9 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-teal-300"
-                >
-                  登入 Google 帳號即可將皮膚上架商店
-                </button>
-              )}
+              <div className="text-[11px] text-teal-300/80 text-center bg-teal-500/10 border border-teal-400/20 rounded-xl px-3 py-1.5">
+                無需登入即可直接公開上架至對應遊戲市集
+              </div>
 
               {statusMsg && (
                 <div

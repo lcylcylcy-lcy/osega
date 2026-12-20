@@ -1,12 +1,28 @@
 export type LibraryEngine = 'osu' | 'sekai';
 
+export type PlayEngine = LibraryEngine | 'taiko';
+
 export type SonolusServerKey = 'sekai' | 'untitled';
 
 export type NoteSkinId = string;
 export type HitEffectId = 'sekai-burst' | 'ripple-wave' | 'spark-shower' | 'minimal-flash';
 export type SoundPackId = 'sekai' | 'osu' | 'synth';
+export type SkinTargetGame = 'all' | 'sekai' | 'osu' | 'taiko';
+
+export type TaikoMotifKind =
+  | 'matsuri'
+  | 'sakura'
+  | 'snow'
+  | 'cyber'
+  | 'ocean'
+  | 'pixel'
+  | 'bamboo'
+  | 'gothic'
+  | 'classic';
+
 export type SkinThemeStyle =
   | 'classic'
+  | 'matsuri'
   | 'minimal'
   | 'sakura'
   | 'christmas'
@@ -47,12 +63,56 @@ export interface SkinUiTheme {
   fontDisplayStyle?: 'default' | 'sharp' | 'pixel' | 'soft';
 }
 
+export interface TaikoSkinColors {
+  motifKind: TaikoMotifKind;
+  headerTop: string;
+  headerBottom: string;
+  motifColor: string;
+  motifAccent: string;
+  stageTop: string;
+  stageMid: string;
+  stageBottom: string;
+  rayColor: string;
+  lanternColors: string[];
+  ribbonColors: string[];
+  scorePanelTop: string;
+  scorePanelBottom: string;
+  laneBg: string;
+  tickerBgTop: string;
+  tickerBgBottom: string;
+  plaqueTitle: string;
+  plaqueBg: string;
+  plaqueBorder: string;
+  donColor: string;
+  donHighlight: string;
+  katColor: string;
+  katHighlight: string;
+  donFlashRgb: string;
+  katFlashRgb: string;
+  drumShellLight: string;
+  drumShellMid: string;
+  drumShellDark: string;
+  drumRimLight: string;
+  drumRimMid: string;
+  drumRimDark: string;
+  drumHeadCenter: string;
+  drumHeadMid: string;
+  drumHeadEdge: string;
+  studLight: string;
+  studDark: string;
+}
+
 export interface SkinAssets {
   tap?: string;
   critical?: string;
   flick?: string;
   slide?: string;
   background?: string;
+  osuCircle?: string;
+  osuCursor?: string;
+  don?: string;
+  kat?: string;
+  taikoBg?: string;
 }
 
 export interface CustomSkinDoc {
@@ -60,6 +120,7 @@ export interface CustomSkinDoc {
   name: string;
   description: string;
   price: number;
+  targetGame?: SkinTargetGame;
   authorId?: string;
   authorName?: string;
   themeStyle: SkinThemeStyle;
@@ -86,6 +147,7 @@ export interface CustomSkinDoc {
     ringBorder: string;
     sliderTrack: string;
   };
+  taiko?: Partial<TaikoSkinColors>;
   purchasesCount?: number;
   isPublic?: boolean;
   createdAt?: unknown;
@@ -255,6 +317,41 @@ export interface ParsedOsuBeatmap {
   durationMs: number;
 }
 
+export interface TaikoTimingPoint {
+  time: number;
+  beatLength: number;
+  meter: number;
+  uninherited: boolean;
+  svMultiplier: number;
+}
+
+export type TaikoNoteKind = 'don' | 'kat' | 'big_don' | 'big_kat' | 'drumroll' | 'big_drumroll' | 'balloon';
+
+export interface TaikoNote {
+  id: number;
+  timeMs: number;
+  endTimeMs: number;
+  kind: TaikoNoteKind;
+  svMultiplier: number;
+  hitsRequired?: number;
+}
+
+export interface ParsedTaikoBeatmap {
+  title: string;
+  artist: string;
+  creator: string;
+  version: string;
+  audioFilename: string;
+  backgroundFilename: string;
+  sourceMode: number;
+  hp: number;
+  od: number;
+  bpm: number;
+  timingPoints: TaikoTimingPoint[];
+  notes: TaikoNote[];
+  durationMs: number;
+}
+
 export type SekaiNoteKind =
   | 'tap'
   | 'critical_tap'
@@ -327,11 +424,12 @@ export interface GameMods {
   skinId: NoteSkinId;
   hitEffectId: HitEffectId;
   soundPack: SoundPackId;
+  hapticsEnabled?: boolean;
 }
 
 export interface PlayResult {
   id: string;
-  engine: LibraryEngine;
+  engine: PlayEngine;
   title: string;
   artist: string;
   difficulty: string;

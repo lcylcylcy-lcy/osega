@@ -1,7 +1,7 @@
 import type {
   ClearRankTier,
-  LibraryEngine,
   OsuBeatmapSet,
+  PlayEngine,
   PlayResult,
   SonolusLevelItem,
 } from '../types/rhythm';
@@ -50,8 +50,16 @@ export function makeOsuDiffKey(setId: number | string | undefined, title: string
   return `osu:t:${normalizeSongMatchTitle(title)}:${diffNorm}`;
 }
 
+export function makeTaikoDiffKey(setId: number | string | undefined, title: string, diffVersion: string): string {
+  const diffNorm = normalizeDiffKey(diffVersion);
+  if (setId !== undefined && setId !== null && Number.isFinite(Number(setId)) && Number(setId) > 0) {
+    return `taiko:id:${Number(setId)}:${diffNorm}`;
+  }
+  return `taiko:t:${normalizeSongMatchTitle(title)}:${diffNorm}`;
+}
+
 export function computeClearTier(params: {
-  engine: LibraryEngine;
+  engine: PlayEngine;
   cleared: boolean;
   autoPlay: boolean;
   great: number;
@@ -60,6 +68,16 @@ export function computeClearTier(params: {
   miss: number;
 }): ClearRankTier {
   if (params.autoPlay || !params.cleared) return 'none';
+  if (params.engine === 'taiko') {
+    // Taiko rules: perfect=良, great=可, good=rolls, miss=不可
+    if (params.miss === 0 && params.great === 0) {
+      return 'ap';
+    }
+    if (params.miss === 0) {
+      return 'fc';
+    }
+    return 'clear';
+  }
   if (params.engine === 'osu') {
     if (params.miss === 0 && params.great === 0 && params.good === 0 && params.bad === 0) {
       return 'ap';
@@ -157,7 +175,9 @@ export function buildRecordsFromHistory(
     const titleKey =
       h.engine === 'sekai'
         ? makeSekaiDiffKey(undefined, h.title, h.difficulty)
-        : makeOsuDiffKey(undefined, h.title, h.difficulty);
+        : h.engine === 'taiko'
+          ? makeTaikoDiffKey(undefined, h.title, h.difficulty)
+          : makeOsuDiffKey(undefined, h.title, h.difficulty);
     next[titleKey] = maxClearTier(next[titleKey] || 'none', tier);
   }
   return next;
@@ -240,6 +260,45 @@ export function getOsuDiamonds(
   const stdDiffs = set.beatmaps.filter((b) => b.modeInt === 0);
   const list = stdDiffs.length > 0 ? stdDiffs : set.beatmaps;
   return list.map((b) => getOsuDiffTier(set, b.version, records, history));
+}
+
+export function getTaikoDiffTier(
+  set: OsuBeatmapSet,
+  diffVersion: string,
+  records: ClearRecordsMap,
+  history?: PlayResult[]
+): ClearRankTier {
+  let tier: ClearRankTier = 'none';
+  const kId = makeTaikoDiffKey(set.id, set.title, diffVersion);
+  if (records[kId]) tier = maxClearTier(tier, records[kId]);
+  const kTitle = makeTaikoDiffKey(undefined, set.title, diffVersion);
+  if (records[kTitle]) tier = maxClearTier(tier, records[kTitle]);
+
+  if (history && history.length > 0) {
+    const normT = normalizeSongMatchTitle(set.title);
+    const normD = normalizeDiffKey(diffVersion);
+    for (const h of history) {
+      if (h.engine !== 'taiko' || h.autoPlay || !h.cleared) continue;
+      if (
+        normalizeDiffKey(h.difficulty) === normD &&
+        normalizeSongMatchTitle(h.title) === normT
+      ) {
+        const hTier = computeClearTier(h);
+        tier = maxClearTier(tier, hTier);
+      }
+    }
+  }
+  return tier;
+}
+
+export function getTaikoDiamonds(
+  set: OsuBeatmapSet,
+  records: ClearRecordsMap,
+  history?: PlayResult[]
+): ClearRankTier[] {
+  const taikoDiffs = set.beatmaps.filter((b) => b.modeInt === 1);
+  const list = taikoDiffs.length > 0 ? taikoDiffs : set.beatmaps;
+  return list.map((b) => getTaikoDiffTier(set, b.version, records, history));
 }
 
 export function tierLabel(tier: ClearRankTier): string {

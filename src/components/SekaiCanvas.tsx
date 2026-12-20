@@ -134,6 +134,11 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     flick: null,
     slide: null,
     background: null,
+    osuCircle: null,
+    osuCursor: null,
+    don: null,
+    kat: null,
+    taikoBg: null,
   });
   const stageGeomRef = useRef({
     cx: 200,
@@ -162,8 +167,6 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
     lastJudgeTime: -9999,
     lastComboTime: -9999,
     lastJudgeColor: '#A5F3FC',
-    milestoneText: '',
-    milestoneTime: -9999,
   });
 
   const skin = getSkinConfig(mods.skinId);
@@ -345,8 +348,6 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       lastJudgeTime: -9999,
       lastComboTime: -9999,
       lastJudgeColor: '#A5F3FC',
-      milestoneText: '',
-      milestoneTime: -9999,
     };
     judgedNotesRef.current.clear();
     scanCursorRef.current = 0;

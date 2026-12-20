@@ -40,12 +40,20 @@ service cloud.firestore {
 
     function isValidSkinAssets(assets) {
       return assets is map
-        && assets.keys().hasOnly(['tap', 'critical', 'flick', 'slide', 'background'])
+        && assets.keys().hasOnly([
+          'tap', 'critical', 'flick', 'slide', 'background',
+          'osuCircle', 'osuCursor', 'don', 'kat', 'taikoBg'
+        ])
         && (!('tap' in assets) || (assets.tap is string && assets.tap.size() <= 160000))
         && (!('critical' in assets) || (assets.critical is string && assets.critical.size() <= 160000))
         && (!('flick' in assets) || (assets.flick is string && assets.flick.size() <= 160000))
         && (!('slide' in assets) || (assets.slide is string && assets.slide.size() <= 160000))
-        && (!('background' in assets) || (assets.background is string && assets.background.size() <= 160000));
+        && (!('background' in assets) || (assets.background is string && assets.background.size() <= 160000))
+        && (!('osuCircle' in assets) || (assets.osuCircle is string && assets.osuCircle.size() <= 160000))
+        && (!('osuCursor' in assets) || (assets.osuCursor is string && assets.osuCursor.size() <= 160000))
+        && (!('don' in assets) || (assets.don is string && assets.don.size() <= 160000))
+        && (!('kat' in assets) || (assets.kat is string && assets.kat.size() <= 160000))
+        && (!('taikoBg' in assets) || (assets.taikoBg is string && assets.taikoBg.size() <= 160000));
     }
 
     function isValidSkinSekaiColors(sekai) {
@@ -85,6 +93,11 @@ service cloud.firestore {
         && osu.sliderTrack is string && osu.sliderTrack.size() <= 64;
     }
 
+    function isValidSkinTaikoColors(taiko) {
+      return taiko is map
+        && taiko.size() <= 40;
+    }
+
     function isValidCommunitySkin(data, skinId) {
       return data.keys().hasAll([
           'id', 'authorId', 'authorName', 'name', 'description', 'price',
@@ -93,7 +106,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'authorId', 'authorName', 'name', 'description', 'price',
-          'themeStyle', 'bgMode', 'assets', 'sekai', 'osu',
+          'targetGame', 'themeStyle', 'bgMode', 'assets', 'sekai', 'osu', 'taiko',
           'purchasesCount', 'isPublic', 'createdAt', 'updatedAt'
         ])
         && data.id == skinId
@@ -102,12 +115,14 @@ service cloud.firestore {
         && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
         && data.description is string && data.description.size() <= 240
-        && data.price is number && data.price >= 0 && data.price <= 5000
+        && data.price is number && data.price >= 0 && data.price <= 500
+        && (!('targetGame' in data) || data.targetGame in ['all', 'sekai', 'osu', 'taiko'])
         && data.themeStyle == 'custom'
         && (data.bgMode == 'follow_song' || data.bgMode == 'custom')
         && isValidSkinAssets(data.assets)
         && isValidSkinSekaiColors(data.sekai)
         && isValidSkinOsuColors(data.osu)
+        && (!('taiko' in data) || isValidSkinTaikoColors(data.taiko))
         && data.purchasesCount is number && data.purchasesCount >= 0
         && data.isPublic is bool
         && data.createdAt is timestamp
@@ -179,13 +194,17 @@ service cloud.firestore {
         (isSignedIn() && existing().authorId == request.auth.uid)
       );
       allow list: if existing().isPublic == true;
-      allow create: if isSignedIn() && isVerifiedUser()
-        && isValidId(skinId)
+      allow create: if isValidId(skinId)
         && isValidCommunitySkin(incoming(), skinId)
-        && incoming().authorId == request.auth.uid
         && incoming().purchasesCount == 0
+        && incoming().isPublic == true
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (isSignedIn() && isVerifiedUser() && incoming().authorId == request.auth.uid)
+          ||
+          (!isSignedIn() && incoming().authorId.matches('^guest_[a-zA-Z0-9_\\-]+$'))
+        );
       allow update: if isSignedIn() && isVerifiedUser()
         && isValidId(skinId)
         && isValidCommunitySkin(incoming(), skinId)
@@ -196,7 +215,7 @@ service cloud.firestore {
         && (
           (existing().authorId == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'description', 'price', 'bgMode', 'assets', 'sekai', 'osu', 'isPublic', 'updatedAt'
+              'name', 'description', 'price', 'targetGame', 'bgMode', 'assets', 'sekai', 'osu', 'taiko', 'isPublic', 'updatedAt'
             ]))
           ||
           (existing().isPublic == true

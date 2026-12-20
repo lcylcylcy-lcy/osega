@@ -137,6 +137,11 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
     flick: null,
     slide: null,
     background: null,
+    osuCircle: null,
+    osuCursor: null,
+    don: null,
+    kat: null,
+    taikoBg: null,
   });
 
   const skin = getSkinConfig(mods.skinId);

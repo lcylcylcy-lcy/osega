@@ -20,7 +20,7 @@ interface HalfCdCarouselProps {
   items: HalfCdSongItem[];
   activeIndex: number;
   onSelectIndex: (index: number) => void;
-  accent: 'sekai' | 'osu';
+  accent: 'sekai' | 'osu' | 'taiko';
   skinUi?: SkinUiTheme;
   themeStyle?: SkinThemeStyle;
   loading?: boolean;
@@ -30,6 +30,19 @@ interface HalfCdCarouselProps {
   emptyText?: string;
   previewingUrl: string | null;
   onTogglePreview: (url: string) => void;
+}
+
+function wrapIndex(raw: number, len: number): number {
+  if (len <= 0) return 0;
+  return ((raw % len) + len) % len;
+}
+
+function shortestSignedDelta(from: number, to: number, len: number): number {
+  if (len <= 1) return 0;
+  let diff = (to - from) % len;
+  if (diff > len / 2) diff -= len;
+  if (diff < -len / 2) diff += len;
+  return diff;
 }
 
 export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
@@ -50,6 +63,7 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState({ width: 375, height: 340 });
 
+  // posRef can grow unboundedly positive or negative so dragging/spinning feels truly endless.
   const [visualPos, setVisualPos] = useState<number>(activeIndex);
   const posRef = useRef<number>(activeIndex);
   const targetRef = useRef<number>(activeIndex);
@@ -106,32 +120,38 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
     }
   };
 
-  const maybeTriggerInfiniteLoad = (pos: number) => {
+  const maybeTriggerInfiniteLoad = (rawPos: number) => {
     const len = itemsCountRef.current;
     if (
       len > 0 &&
       hasMoreRef.current &&
       !loadingRef.current &&
       !loadingMoreRef.current &&
-      pos >= len - 8 &&
       lastRequestedEndAtLenRef.current !== len
     ) {
-      lastRequestedEndAtLenRef.current = len;
-      onReachEndRef.current?.();
+      const wrapped = wrapIndex(rawPos, len);
+      // Only trigger appending when scrolling down toward the tail of the current list
+      if (wrapped >= len - 6 && wrapped < len - 0.5 && rawPos >= 0) {
+        lastRequestedEndAtLenRef.current = len;
+        onReachEndRef.current?.();
+      }
     }
   };
 
-  const animateSnapTo = (targetIdx: number, notifyParent = false) => {
-    const maxIdx = Math.max(0, itemsCountRef.current - 1);
-    const clampedTarget = Math.max(0, Math.min(maxIdx, targetIdx));
-    targetRef.current = clampedTarget;
-    prevActiveRef.current = clampedTarget;
+  const animateSnapToRaw = (rawTarget: number, notifyParent = false) => {
+    const len = itemsCountRef.current;
+    if (len === 0) return;
 
-    if (notifyParent && clampedTarget !== activeIndexRef.current) {
-      onSelectIndexRef.current(clampedTarget);
+    const finalTarget = len === 1 ? 0 : rawTarget;
+    targetRef.current = finalTarget;
+    const wrappedTarget = wrapIndex(Math.round(finalTarget), len);
+    prevActiveRef.current = wrappedTarget;
+
+    if (notifyParent && wrappedTarget !== activeIndexRef.current) {
+      onSelectIndexRef.current(wrappedTarget);
     }
 
-    maybeTriggerInfiniteLoad(clampedTarget);
+    maybeTriggerInfiniteLoad(finalTarget);
     stopAnim();
 
     let lastTs = performance.now();
@@ -162,9 +182,20 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
     animRafRef.current = requestAnimationFrame(tick);
   };
 
+  const animateSnapToIndex = (targetIdx: number, notifyParent = false) => {
+    const len = itemsCountRef.current;
+    if (len === 0) return;
+    if (len === 1) {
+      animateSnapToRaw(0, notifyParent);
+      return;
+    }
+    const delta = shortestSignedDelta(posRef.current, targetIdx, len);
+    animateSnapToRaw(Math.round(posRef.current + delta), notifyParent);
+  };
+
   const animateCoastAndSnap = (initialVelItemsPerMs: number) => {
     stopAnim();
-    let vel = Math.max(-0.11, Math.min(0.11, initialVelItemsPerMs));
+    let vel = Math.max(-0.12, Math.min(0.12, initialVelItemsPerMs));
     let lastTs = performance.now();
 
     const coastTick = (now: number) => {
@@ -176,29 +207,20 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
       const dt = Math.min(32, Math.max(4, now - lastTs));
       lastTs = now;
 
-      const maxIdx = Math.max(0, itemsCountRef.current - 1);
+      const len = itemsCountRef.current;
+      if (len <= 1) {
+        animateSnapToRaw(0, true);
+        return;
+      }
+
       posRef.current += vel * dt;
-
-      if (posRef.current < 0) {
-        posRef.current = Math.max(-0.35, posRef.current);
-        vel = 0;
-        animateSnapTo(0, true);
-        return;
-      }
-      if (posRef.current > maxIdx) {
-        posRef.current = Math.min(maxIdx + 0.35, posRef.current);
-        vel = 0;
-        animateSnapTo(maxIdx, true);
-        return;
-      }
-
       vel *= Math.exp(-0.0033 * dt);
       setVisualPos(posRef.current);
       maybeTriggerInfiniteLoad(posRef.current);
 
       if (Math.abs(vel) < 0.0042) {
-        const snapIdx = Math.max(0, Math.min(maxIdx, Math.round(posRef.current + vel * 48)));
-        animateSnapTo(snapIdx, true);
+        const snapRaw = Math.round(posRef.current + vel * 48);
+        animateSnapToRaw(snapRaw, true);
         return;
       }
 
@@ -225,7 +247,7 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
       headSignatureRef.current = headSig;
       lastRequestedEndAtLenRef.current = -1;
       stopAnim();
-      const safeIdx = Math.max(0, Math.min(items.length - 1, activeIndex));
+      const safeIdx = wrapIndex(activeIndex, items.length);
       posRef.current = safeIdx;
       targetRef.current = safeIdx;
       prevActiveRef.current = safeIdx;
@@ -234,7 +256,7 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
     }
 
     if (prevActiveRef.current !== activeIndex && !isDraggingRef.current) {
-      animateSnapTo(activeIndex, false);
+      animateSnapToIndex(activeIndex, false);
     }
   }, [items, activeIndex]);
 
@@ -243,10 +265,9 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
   }, []);
 
   const stepBy = (delta: number) => {
-    if (items.length === 0) return;
+    if (items.length <= 1) return;
     const base = Math.round(targetRef.current);
-    const next = Math.max(0, Math.min(items.length - 1, base + delta));
-    animateSnapTo(next, true);
+    animateSnapToRaw(base + delta, true);
   };
 
   const discSize = Math.round(
@@ -309,17 +330,16 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
     drag.lastY = e.clientY;
     drag.lastTime = now;
 
-    const rawNext = posRef.current + deltaItems;
-    const maxIdx = Math.max(0, items.length - 1);
-    let bounded = rawNext;
-    if (rawNext < 0) {
-      bounded = rawNext * 0.3;
-    } else if (rawNext > maxIdx) {
-      bounded = maxIdx + (rawNext - maxIdx) * 0.3;
+    if (items.length <= 1) {
+      posRef.current = 0;
+      setVisualPos(0);
+      return;
     }
-    posRef.current = bounded;
-    setVisualPos(bounded);
-    maybeTriggerInfiniteLoad(bounded);
+
+    const next = posRef.current + deltaItems;
+    posRef.current = next;
+    setVisualPos(next);
+    maybeTriggerInfiniteLoad(next);
   };
 
   const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -338,11 +358,11 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
     dragRef.current = null;
 
     if (drag.totalMove < 8) {
-      const cardEl = (e.target as HTMLElement).closest('[data-song-index]') as HTMLElement | null;
+      const cardEl = (e.target as HTMLElement).closest('[data-song-slot]') as HTMLElement | null;
       if (cardEl) {
-        const clickedIdx = Number(cardEl.dataset.songIndex);
-        if (Number.isFinite(clickedIdx)) {
-          animateSnapTo(clickedIdx, true);
+        const clickedSlot = Number(cardEl.dataset.songSlot);
+        if (Number.isFinite(clickedSlot)) {
+          animateSnapToRaw(clickedSlot, true);
           return;
         }
       }
@@ -350,7 +370,7 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
       if (cdEl && activeItem?.previewUrl) {
         onTogglePreview(activeItem.previewUrl);
       }
-      animateSnapTo(Math.round(posRef.current), true);
+      animateSnapToRaw(Math.round(posRef.current), true);
       return;
     }
 
@@ -360,7 +380,7 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
     if (Math.abs(releaseVel) >= 0.005) {
       animateCoastAndSnap(releaseVel);
     } else {
-      animateSnapTo(Math.round(posRef.current), true);
+      animateSnapToRaw(Math.round(posRef.current), true);
     }
   };
 
@@ -371,28 +391,45 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
     stepBy(steps);
   };
 
-  const settledIndex = Math.max(0, Math.min(Math.max(0, items.length - 1), Math.round(visualPos)));
-  const activeItem = items[settledIndex] || items[activeIndex] || null;
-  const isSekai = accent === 'sekai';
+  const settledSlot = Math.round(visualPos);
+  const settledIndex = wrapIndex(settledSlot, items.length);
+  const activeItem = items[settledIndex] || items[wrapIndex(activeIndex, items.length)] || null;
 
-  const glowColor =
-    skinUi?.cdGlowColor ||
-    (isSekai ? 'rgba(45, 212, 191, 0.22)' : 'rgba(236, 72, 153, 0.22)');
-  const accentColor =
-    skinUi?.accentPrimary || (isSekai ? '#2DD4BF' : '#F472B6');
-  const cdBorderColor =
-    skinUi?.cdBorderColor || (isSekai ? 'rgba(45, 212, 191, 0.65)' : 'rgba(236, 72, 153, 0.65)');
+  const isSekai = accent === 'sekai';
+  const isTaiko = accent === 'taiko';
+
+  const glowColor = isTaiko
+    ? 'rgba(239, 68, 68, 0.28)'
+    : skinUi?.cdGlowColor ||
+      (isSekai ? 'rgba(45, 212, 191, 0.22)' : 'rgba(236, 72, 153, 0.22)');
+  const accentColor = isTaiko
+    ? '#F87171'
+    : skinUi?.accentPrimary || (isSekai ? '#2DD4BF' : '#F472B6');
+  const cdBorderColor = isTaiko
+    ? 'rgba(251, 191, 36, 0.72)'
+    : skinUi?.cdBorderColor ||
+      (isSekai ? 'rgba(45, 212, 191, 0.65)' : 'rgba(236, 72, 153, 0.65)');
   const cardRadius = skinUi?.radiusCard || '16px';
   const btnRadius = skinUi?.radiusButton || '12px';
 
   const isPreviewPlaying = Boolean(activeItem?.previewUrl && previewingUrl === activeItem.previewUrl);
 
-  const visibleIndices: number[] = [];
-  if (items.length > 0) {
-    const minI = Math.max(0, Math.floor(visualPos) - 3);
-    const maxI = Math.min(items.length - 1, Math.ceil(visualPos) + 3);
-    for (let i = minI; i <= maxI; i++) {
-      visibleIndices.push(i);
+  const visibleSlots: number[] = [];
+  if (items.length === 1) {
+    visibleSlots.push(0);
+  } else if (items.length > 1) {
+    const halfSpan = Math.min(3, Math.floor((items.length - 1) / 2));
+    const minSlot = Math.floor(visualPos) - Math.max(3, halfSpan);
+    const maxSlot = Math.ceil(visualPos) + Math.max(3, halfSpan);
+    // Avoid duplicating the exact same item at both extremes when items.length is very small
+    const maxRender = Math.min(items.length, 7);
+    const center = Math.round(visualPos);
+    const start = center - Math.floor((maxRender - 1) / 2);
+    for (let i = 0; i < maxRender; i++) {
+      const slot = start + i;
+      if (slot >= minSlot - 1 && slot <= maxSlot + 1) {
+        visibleSlots.push(slot);
+      }
     }
   }
 
@@ -459,8 +496,19 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
               className="absolute z-10 cursor-pointer"
               title={activeItem.previewUrl ? '點擊唱片試聽 / 停止' : undefined}
             >
+              {/* Taiko festive lacquer outer ring */}
+              {isTaiko && (
+                <div
+                  className="pointer-events-none absolute -inset-[5px] rounded-full opacity-90"
+                  style={{
+                    background:
+                      'repeating-conic-gradient(#DC2626 0deg 18deg, #F59E0B 18deg 24deg, #0284C7 24deg 42deg, #F59E0B 42deg 48deg)',
+                    padding: '4px',
+                  }}
+                />
+              )}
               {/* Festive / Cyber Outer Rim Ring */}
-              {themeStyle === 'christmas' && (
+              {!isTaiko && themeStyle === 'christmas' && (
                 <div
                   className="pointer-events-none absolute -inset-[5px] rounded-full opacity-90"
                   style={{
@@ -470,7 +518,7 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
                   }}
                 />
               )}
-              {themeStyle === 'cyber' && (
+              {!isTaiko && themeStyle === 'cyber' && (
                 <div
                   className="pointer-events-none absolute -inset-[5px] rounded-full border-2 border-dashed opacity-75"
                   style={{ borderColor: skinUi?.accentSecondary || '#C084FC' }}
@@ -544,26 +592,28 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
             </div>
           )}
 
-          {/* TEXTURED HORIZONTAL RECTANGULAR CARDS GLIDING ALONG THE CD ARC */}
+          {/* TEXTURED HORIZONTAL RECTANGULAR CARDS GLIDING ALONG THE INFINITE CD ARC */}
           <div className="relative z-20 w-full h-full pointer-events-none">
-            {visibleIndices.map((idx) => {
+            {visibleSlots.map((slot) => {
+              const idx = wrapIndex(slot, items.length);
               const item = items[idx];
               if (!item) return null;
 
-              const delta = idx - visualPos;
+              const delta = slot - visualPos;
               const absD = Math.abs(delta);
               const yOffset = delta * cardStepPx;
 
               if (Math.abs(yOffset) > stageSize.height * 0.68 + cardHeight) return null;
 
               const arcLeftX = getArcLeftForDy(yOffset);
-              const isFocused = idx === settledIndex && absD < 0.45;
+              const isFocused = slot === settledSlot && absD < 0.45;
               const opacity = Math.max(0.24, 1 - absD * 0.28);
               const isItemPreview = Boolean(item.previewUrl && previewingUrl === item.previewUrl);
 
               return (
                 <div
-                  key={item.id}
+                  key={`${item.id}::${idx}`}
+                  data-song-slot={slot}
                   data-song-index={idx}
                   style={{
                     width: `${cardWidth}px`,
@@ -651,16 +701,15 @@ export const HalfCdCarousel: React.FC<HalfCdCarouselProps> = ({
           {/* Minimal Corner Track Index + Infinite Append Indicator */}
           <div className="pointer-events-none absolute top-2.5 right-3 z-40 flex items-center gap-1.5">
             {loadingMore && (
-              <span className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.08] backdrop-blur-md text-[10px] text-slate-300">
+              <span className="flex items-center gap-1 text-[10px] text-slate-300 bg-black/55 px-2 py-0.5 rounded-md backdrop-blur-md">
                 <Loader2 className="w-3 h-3 animate-spin" />
                 載入更多
               </span>
             )}
             <span
-              className="font-mono-num text-[11px] font-bold px-2 py-0.5 rounded-full backdrop-blur-md border"
+              className="font-mono-num text-[11px] font-bold tabular-nums px-2 py-0.5 rounded-md backdrop-blur-md"
               style={{
-                backgroundColor: `${skinUi?.bgBase || '#07080C'}C0`,
-                borderColor: skinUi?.borderColor || 'rgba(255,255,255,0.08)',
+                backgroundColor: `${skinUi?.bgBase || '#07080C'}B8`,
                 color: accentColor,
               }}
             >

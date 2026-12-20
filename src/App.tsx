@@ -36,6 +36,12 @@ import {
   Wand2,
   Maximize2,
   Minimize2,
+  Drum,
+  Zap,
+  Waves,
+  Leaf,
+  Moon,
+  Gamepad2,
 } from 'lucide-react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import type {
@@ -52,7 +58,10 @@ import type {
   OsuUnpackedDiff,
   ParsedOsuBeatmap,
   ParsedSekaiChart,
+  ParsedTaikoBeatmap,
+  PlayEngine,
   PlayResult,
+  SkinTargetGame,
   SkinUiTheme,
   SonolusLevelItem,
   SonolusServerKey,
@@ -74,15 +83,21 @@ import {
   saveLocalChartRecords,
 } from './utils/localChartsDb';
 import { parseOsuBeatmap } from './utils/osuParser';
+import { parseTaikoBeatmap } from './utils/taikoParser';
 import { parseSonolusLevelData, parseSusChart } from './utils/sonolusParser';
 import { rhythmAudio } from './utils/soundFx';
 import {
+  customSkinToConfig,
   FREE_STARTER_SKIN_IDS,
   getSkinConfig,
+  getSkinTargetGameLabel,
   getSkinUiTheme,
+  getTaikoSkinTheme,
   HIT_EFFECTS,
+  matchesSkinGameFilter,
   NOTE_SKINS,
   setDynamicSkins,
+  SKIN_TARGET_GAME_OPTIONS,
   SOUND_PACKS,
   type NoteSkinConfig,
 } from './utils/skins';
@@ -101,10 +116,13 @@ import {
   computeClearTier,
   getOsuDiffTier,
   getOsuDiamonds,
+  getTaikoDiffTier,
+  getTaikoDiamonds,
   getSonolusDiffTier,
   getSonolusDiamonds,
   loadClearRecords,
   makeOsuDiffKey,
+  makeTaikoDiffKey,
   makeSekaiDiffKey,
   mergeClearRecord,
   normalizeSongMatchTitle,
@@ -129,7 +147,9 @@ import {
 } from './firebase';
 import { CoverImage } from './components/CoverImage';
 import { OsuCanvas } from './components/OsuCanvas';
+import { TaikoCanvas } from './components/TaikoCanvas';
 import { SekaiCanvas } from './components/SekaiCanvas';
+import { OffsetCalibratorModal } from './components/OffsetCalibratorModal';
 import { ResultScreen } from './components/ResultScreen';
 import { LocalImportModal } from './components/LocalImportModal';
 import { ChartEditor } from './components/ChartEditor';
@@ -171,8 +191,9 @@ const SEKAI_DIFF_ORDER: Record<string, number> = {
   APPEND: 6,
 };
 
-function getSonolusBaseKey(item: SonolusLevelItem, server: SonolusServerKey): string {
-  if (server === 'sekai') {
+function getSonolusBaseKey(item: SonolusLevelItem, server: 'all' | SonolusServerKey): string {
+  const effectiveServer = server === 'all' ? (item.server === 'untitled' ? 'untitled' : 'sekai') : server;
+  if (effectiveServer === 'sekai') {
     if (item.musicId) return `sekai-music-${item.musicId}`;
     const stripped = item.name.replace(/-(easy|normal|hard|expert|master|append)$/i, '');
     if (stripped !== item.name) return stripped;
@@ -184,11 +205,12 @@ function getSonolusBaseKey(item: SonolusLevelItem, server: SonolusServerKey): st
 
 function groupSonolusItems(
   items: SonolusLevelItem[],
-  server: SonolusServerKey
+  server: 'all' | SonolusServerKey
 ): SonolusSongGroup[] {
   const map = new Map<string, SonolusSongGroup>();
   for (const item of items) {
-    const key = getSonolusBaseKey(item, server);
+    const effectiveServer = server === 'all' ? (item.server === 'untitled' ? 'untitled' : 'sekai') : server;
+    const key = getSonolusBaseKey(item, effectiveServer);
     const existing = map.get(key);
     const variantKey = `${item.artists.trim()}::${item.author.trim()}::${item.name.replace(/-(easy|normal|hard|expert|master|append)$/i, '')}`;
     const singerLabel = item.artists || item.author || '標準版本';
@@ -203,7 +225,7 @@ function groupSonolusItems(
       if (item.vocals && item.vocals.length > 0 && (!existing.vocals || item.vocals.length < item.vocals.length)) {
         existing.vocals = item.vocals;
       }
-      if (server === 'untitled') {
+      if (effectiveServer === 'untitled') {
         const variants = existing.variants || [];
         let vTarget = variants.find((v) => v.variantKey === variantKey);
         if (!vTarget) {
@@ -235,7 +257,7 @@ function groupSonolusItems(
         levels: [item],
         vocals: item.vocals,
         variants:
-          server === 'untitled'
+          effectiveServer === 'untitled'
             ? [
                 {
                   variantKey,
@@ -366,6 +388,7 @@ const DEFAULT_MODS: GameMods = {
   skinId: 'sekai-classic',
   hitEffectId: 'sekai-burst',
   soundPack: 'sekai',
+  hapticsEnabled: true,
 };
 
 type ActiveSession =
@@ -389,6 +412,15 @@ type ActiveSession =
       songKey?: string;
       difficultyKey?: string;
       returnToEditor?: boolean;
+    }
+  | {
+      kind: 'taiko';
+      beatmap: ParsedTaikoBeatmap;
+      audioBuffer: AudioBuffer;
+      coverUrl: string;
+      songKey?: string;
+      difficultyKey?: string;
+      returnToEditor?: boolean;
     };
 
 type MainTab = 'library' | 'local' | 'community' | 'history' | 'settings';
@@ -402,7 +434,7 @@ export default function App() {
 }
 
 function BeatStageApp() {
-  const [engine, setEngine] = useState<LibraryEngine>('sekai');
+  const [engine, setEngine] = useState<PlayEngine>('sekai');
   const [activeTab, setActiveTab] = useState<MainTab>('library');
 
   // Firebase Auth
@@ -411,8 +443,10 @@ function BeatStageApp() {
 
   // Search & Library state
   const [query, setQuery] = useState('');
-  const [osuStatus, setOsuStatus] = useState<'ranked' | 'loved' | 'all'>('ranked');
-  const [sonolusServer, setSonolusServer] = useState<SonolusServerKey>('sekai');
+  const [osuStatus, setOsuStatus] = useState<'ranked' | 'loved' | 'all'>('all');
+  const [taikoFilter, setTaikoFilter] = useState<'all' | 'native' | 'ranked'>('all');
+  const [showGlobalCalibrator, setShowGlobalCalibrator] = useState(false);
+  const [sonolusServer, setSonolusServer] = useState<'all' | SonolusServerKey>('all');
   const [sekaiSort, setSekaiSort] = useState<SekaiSortMode>('newest');
   const [searchFocused, setSearchFocused] = useState(false);
   const [recentQueries, setRecentQueries] = useState<string[]>(() => {
@@ -581,6 +615,7 @@ function BeatStageApp() {
     null
   );
   const [skinFilter, setSkinFilter] = useState<'all' | 'owned' | 'favorites' | 'community'>('all');
+  const [skinGameFilter, setSkinGameFilter] = useState<'all' | SkinTargetGame>('all');
   const [skinManagerQuery, setSkinManagerQuery] = useState('');
   const [skinPickerOpen, setSkinPickerOpen] = useState(false);
   const [favoriteSkinIds, setFavoriteSkinIds] = useState<string[]>(() => {
@@ -778,7 +813,9 @@ function BeatStageApp() {
     }
   };
 
-  const isSkinOwned = (skin: Pick<NoteSkinConfig, 'id' | 'price' | 'authorName'> & { authorId?: string }) => {
+  const isSkinOwned = (
+    skin: Pick<NoteSkinConfig, 'id' | 'price'> & { authorId?: string; authorName?: string }
+  ) => {
     if (skin.price <= 0) return true;
     if (wallet.ownedSkinIds.includes(skin.id)) return true;
     if (localCustomSkins.some((s) => s.id === skin.id)) return true;
@@ -787,13 +824,19 @@ function BeatStageApp() {
   };
 
   const ownedSkinsList: NoteSkinConfig[] = React.useMemo(() => {
-    const allMap = new Map<string, NoteSkinConfig>();
-    for (const s of NOTE_SKINS) allMap.set(s.id, s);
-    for (const s of localCustomSkins) allMap.set(s.id, s);
-    for (const s of communitySkins) {
-      if (!allMap.has(s.id)) allMap.set(s.id, s);
+    const allMap = new Map<string, { config: NoteSkinConfig; authorId?: string }>();
+    for (const s of NOTE_SKINS) allMap.set(s.id, { config: s });
+    for (const s of localCustomSkins) {
+      allMap.set(s.id, { config: customSkinToConfig(s), authorId: s.authorId });
     }
-    return Array.from(allMap.values()).filter((s) => isSkinOwned(s as NoteSkinConfig & { authorId?: string }));
+    for (const s of communitySkins) {
+      if (!allMap.has(s.id)) {
+        allMap.set(s.id, { config: customSkinToConfig(s), authorId: s.authorId });
+      }
+    }
+    return Array.from(allMap.values())
+      .filter(({ config, authorId }) => isSkinOwned({ id: config.id, price: config.price, authorId }))
+      .map(({ config }) => config);
   }, [localCustomSkins, communitySkins, wallet.ownedSkinIds, user]);
 
   const manageableSkins: ManageableSkinEntry[] = React.useMemo(() => {
@@ -845,6 +888,7 @@ function BeatStageApp() {
       name: `${template.name} 改`,
       description: template.description || '基於主題皮膚微調',
       price: 0,
+      targetGame: template.targetGame || 'all',
       themeStyle: template.themeStyle || 'custom',
       bgMode: template.bgMode || 'follow_song',
       assets: { ...(template.assets || {}) },
@@ -858,6 +902,7 @@ function BeatStageApp() {
         ringBorder: template.osu.ringBorder,
         sliderTrack: template.osu.sliderTrack,
       },
+      taiko: { ...getTaikoSkinTheme(template) },
       isPublic: false,
     };
     setEditingSkin(cloned);
@@ -910,12 +955,21 @@ function BeatStageApp() {
 
   const OSU_PAGE_SIZE = 24;
 
+  const getTaikoQueryArgs = (filter: 'all' | 'native' | 'ranked') => {
+    if (filter === 'native') return { status: 'all' as const, mode: 1 as const };
+    if (filter === 'ranked') return { status: 'ranked' as const, mode: 1 as const };
+    return { status: 'all' as const, mode: 'all' as const };
+  };
+
   const fetchOsuLibrary = async (
     searchQuery: string,
-    statusFilter = osuStatus,
+    statusFilter = engine === 'taiko' ? getTaikoQueryArgs(taikoFilter).status : osuStatus,
     page = 0,
-    append = false
+    append = false,
+    modeOverride?: 0 | 1 | 'all'
   ) => {
+    const targetMode: 0 | 1 | 'all' =
+      modeOverride ?? (engine === 'taiko' ? getTaikoQueryArgs(taikoFilter).mode : 0);
     const reqId = ++osuReqIdRef.current;
     try {
       if (append) {
@@ -931,27 +985,27 @@ function BeatStageApp() {
       let hasMore = false;
       const hasCustomBackend = Boolean(customApiBase || ENV_API_BASE);
       if (isStaticHost && !hasCustomBackend) {
-        items = await searchOsuDirect(searchQuery, statusFilter, OSU_PAGE_SIZE, offset);
+        items = await searchOsuDirect(searchQuery, statusFilter, OSU_PAGE_SIZE, offset, targetMode);
         hasMore = items.length >= OSU_PAGE_SIZE;
       } else {
         try {
           const params = new URLSearchParams({
             q: searchQuery,
-            mode: '0',
+            mode: String(targetMode),
             status: statusFilter,
             offset: String(offset),
             limit: String(OSU_PAGE_SIZE),
           });
           const json = await fetchJsonSafe<{ items?: OsuBeatmapSet[]; hasMore?: boolean }>(
             apiUrl(`/api/osu/search?${params.toString()}`),
-            '搜尋 osu! 曲庫失敗'
+            targetMode === 1 || targetMode === 'all' ? '搜尋太鼓達人曲庫失敗' : '搜尋 osu! 曲庫失敗'
           );
           items = json.items || [];
           hasMore = typeof json.hasMore === 'boolean' ? json.hasMore : items.length >= OSU_PAGE_SIZE;
         } catch (err) {
           if (err instanceof BackendUnavailableError) {
             setIsStaticHost(true);
-            items = await searchOsuDirect(searchQuery, statusFilter, OSU_PAGE_SIZE, offset);
+            items = await searchOsuDirect(searchQuery, statusFilter, OSU_PAGE_SIZE, offset, targetMode);
             hasMore = items.length >= OSU_PAGE_SIZE;
           } else {
             throw err;
@@ -996,7 +1050,7 @@ function BeatStageApp() {
 
   const fetchSonolusLibrary = async (
     searchQuery: string,
-    serverKey = sonolusServer,
+    serverKey: 'all' | SonolusServerKey = sonolusServer,
     page = 0,
     append = false,
     sortMode = sekaiSort
@@ -1018,105 +1072,144 @@ function BeatStageApp() {
         (isStaticHost && !hasCustomBackend) ||
         (IS_KNOWN_STATIC_HOST && !customApiBase);
 
-      let items: SonolusLevelItem[] = [];
-      let pageCount = 1;
-      if (useStaticDirect) {
-        try {
-          const res =
-            serverKey === 'sekai'
-              ? await searchStaticSekaiLibrary(searchQuery, safePage, sortMode)
-              : await searchStaticUntitledLibrary(searchQuery, safePage);
-          items = res.items;
-          pageCount = res.pageCount;
+      const fetchSingleServer = async (
+        targetServer: SonolusServerKey
+      ): Promise<{ items: SonolusLevelItem[]; pageCount: number }> => {
+        const fullCatalogLimit = targetServer === 'sekai' && !trimmedQuery && !append ? 700 : 15;
+        if (useStaticDirect) {
+          try {
+            const res =
+              targetServer === 'sekai'
+                ? await searchStaticSekaiLibrary(searchQuery, safePage, sortMode, fullCatalogLimit)
+                : await searchStaticUntitledLibrary(searchQuery, safePage);
+            let sItems = res.items;
+            let sPageCount = res.pageCount;
 
-          if (serverKey === 'sekai' && trimmedQuery && items.length === 0 && hasCustomBackend) {
-            try {
+            if (targetServer === 'sekai' && trimmedQuery && sItems.length === 0 && hasCustomBackend) {
+              try {
+                const params = new URLSearchParams({
+                  server: targetServer,
+                  q: searchQuery,
+                  page: String(safePage),
+                  sort: sortMode,
+                  limit: String(fullCatalogLimit),
+                });
+                const json = await fetchJsonSafe<{ pageCount?: number; items?: SonolusLevelItem[] }>(
+                  apiUrl(`/api/sonolus/search?${params.toString()}`),
+                  '搜尋世界企劃曲庫失敗'
+                );
+                const pc = typeof json.pageCount === 'number' ? json.pageCount : 1;
+                if (Array.isArray(json.items) && json.items.length > 0 && pc < 400) {
+                  sItems = json.items;
+                  sPageCount = pc;
+                }
+              } catch {
+                // Keep static empty result
+              }
+            }
+            return { items: sItems, pageCount: sPageCount };
+          } catch (staticErr) {
+            if (hasCustomBackend) {
               const params = new URLSearchParams({
-                server: serverKey,
+                server: targetServer,
                 q: searchQuery,
                 page: String(safePage),
                 sort: sortMode,
+                limit: String(fullCatalogLimit),
               });
               const json = await fetchJsonSafe<{ pageCount?: number; items?: SonolusLevelItem[] }>(
                 apiUrl(`/api/sonolus/search?${params.toString()}`),
                 '搜尋世界企劃曲庫失敗'
               );
-              const pc = typeof json.pageCount === 'number' ? json.pageCount : 1;
-              if (Array.isArray(json.items) && json.items.length > 0 && pc < 400) {
-                items = json.items;
-                pageCount = pc;
-              }
-            } catch {
-              // Keep static empty result
+              return {
+                items: json.items || [],
+                pageCount: typeof json.pageCount === 'number' ? json.pageCount : 1,
+              };
             }
-          }
-        } catch (staticErr) {
-          if (hasCustomBackend) {
-            const params = new URLSearchParams({
-              server: serverKey,
-              q: searchQuery,
-              page: String(safePage),
-              sort: sortMode,
-            });
-            const json = await fetchJsonSafe<{ pageCount?: number; items?: SonolusLevelItem[] }>(
-              apiUrl(`/api/sonolus/search?${params.toString()}`),
-              '搜尋世界企劃曲庫失敗'
-            );
-            items = json.items || [];
-            pageCount = typeof json.pageCount === 'number' ? json.pageCount : 1;
-          } else {
             throw staticErr;
           }
         }
-      } else {
         try {
           const params = new URLSearchParams({
-            server: serverKey,
+            server: targetServer,
             q: searchQuery,
             page: String(safePage),
             sort: sortMode,
+            limit: String(fullCatalogLimit),
           });
           const json = await fetchJsonSafe<{ pageCount?: number; items?: SonolusLevelItem[] }>(
             apiUrl(`/api/sonolus/search?${params.toString()}`),
             '搜尋世界企劃曲庫失敗'
           );
           setIsStaticHost(false);
-          items = json.items || [];
-          pageCount = typeof json.pageCount === 'number' ? json.pageCount : 1;
+          let sItems = json.items || [];
+          let sPageCount = typeof json.pageCount === 'number' ? json.pageCount : 1;
           const backendIgnoredQuery =
             Boolean(trimmedQuery) &&
-            (items.length === 0 ||
-              (serverKey === 'sekai' && pageCount >= 400) ||
-              (serverKey === 'untitled' && pageCount >= 100));
+            (sItems.length === 0 ||
+              (targetServer === 'sekai' && sPageCount >= 400) ||
+              (targetServer === 'untitled' && sPageCount >= 100));
           if (backendIgnoredQuery) {
             const fallbackRes =
-              serverKey === 'sekai'
-                ? await searchStaticSekaiLibrary(searchQuery, safePage, sortMode)
+              targetServer === 'sekai'
+                ? await searchStaticSekaiLibrary(searchQuery, safePage, sortMode, fullCatalogLimit)
                 : await searchStaticUntitledLibrary(searchQuery, safePage);
             if (
               fallbackRes.items.length > 0 ||
-              (serverKey === 'sekai' && pageCount >= 400) ||
-              (serverKey === 'untitled' && pageCount >= 100)
+              (targetServer === 'sekai' && sPageCount >= 400) ||
+              (targetServer === 'untitled' && sPageCount >= 100)
             ) {
-              items = fallbackRes.items;
-              pageCount = fallbackRes.pageCount;
+              sItems = fallbackRes.items;
+              sPageCount = fallbackRes.pageCount;
             }
           }
+          return { items: sItems, pageCount: sPageCount };
         } catch (err) {
           if (err instanceof BackendUnavailableError) {
             setIsStaticHost(true);
           }
-          if (err instanceof BackendUnavailableError || serverKey === 'sekai') {
+          if (err instanceof BackendUnavailableError || targetServer === 'sekai') {
             const res =
-              serverKey === 'sekai'
-                ? await searchStaticSekaiLibrary(searchQuery, safePage, sortMode)
+              targetServer === 'sekai'
+                ? await searchStaticSekaiLibrary(searchQuery, safePage, sortMode, fullCatalogLimit)
                 : await searchStaticUntitledLibrary(searchQuery, safePage);
-            items = res.items;
-            pageCount = res.pageCount;
-          } else {
-            throw err;
+            return { items: res.items, pageCount: res.pageCount };
           }
+          throw err;
         }
+      };
+
+      let items: SonolusLevelItem[] = [];
+      let pageCount = 1;
+      if (serverKey === 'all') {
+        const [sekaiRes, untitledRes] = await Promise.allSettled([
+          fetchSingleServer('sekai'),
+          fetchSingleServer('untitled'),
+        ]);
+        const seen = new Set<string>();
+        const pushUnique = (list: SonolusLevelItem[]) => {
+          for (const it of list) {
+            const k = `${it.server}::${it.name}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            items.push(it);
+          }
+        };
+        if (sekaiRes.status === 'fulfilled') {
+          pushUnique(sekaiRes.value.items);
+          pageCount = Math.max(pageCount, sekaiRes.value.pageCount);
+        }
+        if (untitledRes.status === 'fulfilled') {
+          pushUnique(untitledRes.value.items);
+          pageCount = Math.max(pageCount, untitledRes.value.pageCount);
+        }
+        if (sekaiRes.status === 'rejected' && untitledRes.status === 'rejected') {
+          throw sekaiRes.reason;
+        }
+      } else {
+        const single = await fetchSingleServer(serverKey);
+        items = single.items;
+        pageCount = single.pageCount;
       }
 
       if (reqId !== sonolusReqIdRef.current) return;
@@ -1190,15 +1283,22 @@ function BeatStageApp() {
   useEffect(() => {
     if (activeTab === 'library') {
       setLibraryPage(0);
-      if (engine === 'osu') {
-        void fetchOsuLibrary(query, osuStatus, 0, false);
+      if (engine === 'osu' || engine === 'taiko') {
+        setSelectedOsuSet(null);
+        setSelectedOsuGroupKey('');
+        setUnpackedDiffs([]);
+        const args =
+          engine === 'taiko'
+            ? getTaikoQueryArgs(taikoFilter)
+            : { status: osuStatus, mode: 0 as const };
+        void fetchOsuLibrary(query, args.status, 0, false, args.mode);
       } else {
         void fetchSonolusLibrary(query, sonolusServer, 0, false, sekaiSort);
       }
     } else if (activeTab === 'community') {
       void loadCommunity();
     }
-  }, [engine, osuStatus, sonolusServer, sekaiSort, activeTab]);
+  }, [engine, osuStatus, taikoFilter, sonolusServer, sekaiSort, activeTab]);
 
   // Smooth 360ms debounced live search while typing
   useEffect(() => {
@@ -1209,8 +1309,12 @@ function BeatStageApp() {
     if (activeTab !== 'library') return;
     const timer = window.setTimeout(() => {
       setLibraryPage(0);
-      if (engine === 'osu') {
-        void fetchOsuLibrary(query, osuStatus, 0, false);
+      if (engine === 'osu' || engine === 'taiko') {
+        const args =
+          engine === 'taiko'
+            ? getTaikoQueryArgs(taikoFilter)
+            : { status: osuStatus, mode: 0 as const };
+        void fetchOsuLibrary(query, args.status, 0, false, args.mode);
       } else {
         void fetchSonolusLibrary(query, sonolusServer, 0, false, sekaiSort);
       }
@@ -1223,8 +1327,12 @@ function BeatStageApp() {
     setSearchFocused(false);
     recordSearchQuery(nextQuery);
     setLibraryPage(0);
-    if (engine === 'osu') {
-      void fetchOsuLibrary(nextQuery, osuStatus, 0, false);
+    if (engine === 'osu' || engine === 'taiko') {
+      const args =
+        engine === 'taiko'
+          ? getTaikoQueryArgs(taikoFilter)
+          : { status: osuStatus, mode: 0 as const };
+      void fetchOsuLibrary(nextQuery, args.status, 0, false, args.mode);
     } else {
       void fetchSonolusLibrary(nextQuery, sonolusServer, 0, false, sekaiSort);
     }
@@ -1237,11 +1345,15 @@ function BeatStageApp() {
 
   const handleLoadMoreLibrary = () => {
     if (loadingList || loadingMore) return;
-    if (engine === 'osu') {
+    if (engine === 'osu' || engine === 'taiko') {
       if (!osuHasMore) return;
       const nextPage = libraryPage + 1;
       setLibraryPage(nextPage);
-      void fetchOsuLibrary(query, osuStatus, nextPage, true);
+      const args =
+        engine === 'taiko'
+          ? getTaikoQueryArgs(taikoFilter)
+          : { status: osuStatus, mode: 0 as const };
+      void fetchOsuLibrary(query, args.status, nextPage, true, args.mode);
     } else {
       if (libraryPage + 1 >= sonolusPageCount) return;
       const nextPage = libraryPage + 1;
@@ -1276,7 +1388,8 @@ function BeatStageApp() {
         }
       }
       if (selectingOsuIdRef.current !== set.id) return;
-      const diffs: OsuUnpackedDiff[] = allDiffs.filter((d) => d.mode === 0);
+      const preferMode = engine === 'taiko' ? 1 : 0;
+      const diffs: OsuUnpackedDiff[] = allDiffs.filter((d) => d.mode === preferMode);
       setUnpackedDiffs(diffs.length > 0 ? diffs : allDiffs);
     } catch (err) {
       if (selectingOsuIdRef.current !== set.id) return;
@@ -1402,16 +1515,38 @@ function BeatStageApp() {
       const parsed = parseOsuBeatmap(osuText);
       const audioBuffer = await rhythmAudio.decodeAudio(audioArrayBuf!);
 
-      launchPlaySession({
-        kind: 'osu',
-        beatmap: parsed,
-        audioBuffer,
-        coverUrl: bgUrl,
-        songKey: `osu:id:${selectedOsuSet.id}`,
-        difficultyKey: makeOsuDiffKey(selectedOsuSet.id, parsed.title || selectedOsuSet.title, parsed.version || targetDiff.version),
-      });
+      if (engine === 'taiko') {
+        const parsedTaiko = parseTaikoBeatmap(osuText);
+        launchPlaySession({
+          kind: 'taiko',
+          beatmap: parsedTaiko,
+          audioBuffer,
+          coverUrl: bgUrl,
+          songKey: `taiko:id:${selectedOsuSet.id}`,
+          difficultyKey: makeTaikoDiffKey(
+            selectedOsuSet.id,
+            parsedTaiko.title || selectedOsuSet.title,
+            parsedTaiko.version || targetDiff.version
+          ),
+        });
+      } else {
+        launchPlaySession({
+          kind: 'osu',
+          beatmap: parsed,
+          audioBuffer,
+          coverUrl: bgUrl,
+          songKey: `osu:id:${selectedOsuSet.id}`,
+          difficultyKey: makeOsuDiffKey(
+            selectedOsuSet.id,
+            parsed.title || selectedOsuSet.title,
+            parsed.version || targetDiff.version
+          ),
+        });
+      }
     } catch (err) {
-      setLaunchError(getErrMsg(err, '啟動 osu! 譜面失敗'));
+      setLaunchError(
+        getErrMsg(err, engine === 'taiko' ? '啟動太鼓達人譜面失敗' : '啟動 osu! 譜面失敗')
+      );
     } finally {
       setLaunching(false);
     }
@@ -1939,17 +2074,13 @@ function BeatStageApp() {
   const handlePublishShopSkin = async (skin: CustomSkinDoc) => {
     // Always preserve the skin locally first so creators never lose work
     handleSaveLocalSkin(skin);
-    let activeUser = auth.currentUser || user;
-    if (!activeUser) {
-      activeUser = await signInWithGoogleSafe(auth, googleProvider);
-      if (!activeUser) {
-        throw new Error('已儲存在本機「我的皮膚」（如需公開上架至商店請完成 Google 登入）');
-      }
-    }
     const published = await publishCommunitySkin(skin);
     handleSaveLocalSkin(published);
     setCommunitySkins((prev) => [published, ...prev.filter((s) => s.id !== published.id)]);
-    showAppToast('ok', `自製皮膚「${published.name}」已成功上架至商店！`);
+    showAppToast(
+      'ok',
+      `「${published.name}」已上架至${getSkinTargetGameLabel(published.targetGame)}市集！`
+    );
   };
 
   const handleDeleteSkin = async (skin: CustomSkinDoc, isCommunity: boolean) => {
@@ -1991,7 +2122,9 @@ function BeatStageApp() {
       const titleKey =
         enrichedResult.engine === 'sekai'
           ? makeSekaiDiffKey(undefined, enrichedResult.title, diffClean)
-          : makeOsuDiffKey(undefined, enrichedResult.title, diffClean);
+          : enrichedResult.engine === 'taiko'
+            ? makeTaikoDiffKey(undefined, enrichedResult.title, diffClean)
+            : makeOsuDiffKey(undefined, enrichedResult.title, diffClean);
       const keysToUpdate = [titleKey];
       if (sessionDifficultyKey) keysToUpdate.push(sessionDifficultyKey);
       if (sessionSongKey && sessionSongKey.startsWith('sekai:level:')) {
@@ -2031,7 +2164,7 @@ function BeatStageApp() {
       setActiveSession({ ...lastLaunchedSessionRef.current });
       return;
     }
-    if (engine === 'osu' && selectedOsuSet) {
+    if ((engine === 'osu' || engine === 'taiko') && selectedOsuSet) {
       void startOsuPlay();
     } else if (engine === 'sekai' && selectedSonolus) {
       void startSonolusPlay();
@@ -2049,7 +2182,7 @@ function BeatStageApp() {
   }, [activeSkinUi.bgBase]);
 
   const cdItems: HalfCdSongItem[] = React.useMemo(() => {
-    if (engine === 'osu') {
+    if (engine === 'osu' || engine === 'taiko') {
       return osuGroups.map((group) => {
         const set = group.variants[0];
         const minStar = set.beatmaps[0]?.stars ?? 0;
@@ -2067,7 +2200,10 @@ function BeatStageApp() {
           coverUrl: set.coverUrl,
           proxyCover: false,
           previewUrl: set.previewUrl,
-          diamonds: getOsuDiamonds(set, clearRecords, history),
+          diamonds:
+            engine === 'taiko'
+              ? getTaikoDiamonds(set, clearRecords, history)
+              : getOsuDiamonds(set, clearRecords, history),
         };
       });
     }
@@ -2095,7 +2231,7 @@ function BeatStageApp() {
   }, [engine, osuGroups, sonolusGroups, isStaticHost, customApiBase, clearRecords, history]);
 
   const activeCdIndex = React.useMemo(() => {
-    if (engine === 'osu') {
+    if (engine === 'osu' || engine === 'taiko') {
       const idx = osuGroups.findIndex(
         (g) =>
           g.groupKey === selectedOsuGroup?.groupKey ||
@@ -2134,6 +2270,26 @@ function BeatStageApp() {
         mods={mods}
         onUpdateAudioOffset={(nextOffset) =>
           setMods((m) => ({ ...m, audioOffsetMs: nextOffset }))
+        }
+        onFinish={handleGameFinish}
+        onExit={() => setActiveSession(null)}
+      />
+    );
+  }
+
+  if (activeSession?.kind === 'taiko') {
+    return (
+      <TaikoCanvas
+        beatmap={activeSession.beatmap}
+        audioBuffer={activeSession.audioBuffer}
+        coverUrl={activeSession.coverUrl}
+        mods={mods}
+        skinConfig={activeSkinConfig}
+        onUpdateAudioOffset={(nextOffset) =>
+          setMods((m) => ({ ...m, audioOffsetMs: nextOffset }))
+        }
+        onToggleHaptics={(enabled) =>
+          setMods((m) => ({ ...m, hapticsEnabled: enabled }))
         }
         onFinish={handleGameFinish}
         onExit={() => setActiveSession(null)}
@@ -2517,7 +2673,7 @@ function BeatStageApp() {
   }
 
   const handleCdSelectIndex = (idx: number) => {
-    if (engine === 'osu') {
+    if (engine === 'osu' || engine === 'taiko') {
       const target = osuGroups[idx];
       if (target) handleSelectOsuGroup(target, false);
     } else {
@@ -2529,7 +2685,9 @@ function BeatStageApp() {
   const quickSearchPresets =
     engine === 'sekai'
       ? ['初音未來', '宵崎奏', '曉山瑞希', '千本桜', '天ノ弱', 'アイドル']
-      : ['YOASOBI', 'Ado', 'Vocaloid', 'Touhou', 'Camellia', 'Kenshi'];
+      : engine === 'taiko'
+        ? ['太鼓', 'YOASOBI', 'VOCALOID', 'Anime', 'Touhou', 'Namco']
+        : ['YOASOBI', 'Ado', 'Vocaloid', 'Touhou', 'Camellia', 'Kenshi'];
 
   return (
     <div
@@ -2575,10 +2733,10 @@ function BeatStageApp() {
                 [
                   {
                     key: 'sekai',
-                    label: '世界企劃 SEKAI',
+                    label: 'SEKAI',
                     icon: Music,
                     active: activeTab === 'library' && engine === 'sekai',
-                    color: activeSkinUi.accentPrimary,
+                    color: '#FFFFFF',
                     badge: 0,
                     onClick: () => {
                       setEngine('sekai');
@@ -2587,10 +2745,10 @@ function BeatStageApp() {
                   },
                   {
                     key: 'osu',
-                    label: 'osu! 曲庫',
+                    label: 'osu!',
                     icon: Disc3,
                     active: activeTab === 'library' && engine === 'osu',
-                    color: activeSkinUi.accentSecondary,
+                    color: '#FFFFFF',
                     badge: 0,
                     onClick: () => {
                       setEngine('osu');
@@ -2598,41 +2756,50 @@ function BeatStageApp() {
                     },
                   },
                   {
+                    key: 'taiko',
+                    label: '太鼓',
+                    icon: Drum,
+                    active: activeTab === 'library' && engine === 'taiko',
+                    color: '#FFFFFF',
+                    badge: 0,
+                    onClick: () => {
+                      setEngine('taiko');
+                      setActiveTab('library');
+                    },
+                  },
+                  {
                     key: 'local',
-                    label:
-                      localSongGroups.length > 0
-                        ? `匯入與自製 (${localSongGroups.length})`
-                        : '匯入與自製',
+                    label: '本機',
                     icon: FolderOpen,
                     active: activeTab === 'local',
-                    color: activeSkinUi.accentPrimary,
+                    color: '#FFFFFF',
                     badge: localSongGroups.length,
                     onClick: () => setActiveTab('local'),
                   },
                   {
                     key: 'community',
-                    label: '社群自製譜',
+                    label: '社群',
                     icon: Globe2,
                     active: activeTab === 'community',
-                    color: activeSkinUi.accentPrimary,
+                    color: '#FFFFFF',
                     badge: 0,
                     onClick: () => setActiveTab('community'),
                   },
                   {
                     key: 'history',
-                    label: '遊玩紀錄',
+                    label: '紀錄',
                     icon: Trophy,
                     active: activeTab === 'history',
-                    color: activeSkinUi.accentPrimary,
+                    color: '#FFFFFF',
                     badge: 0,
                     onClick: () => setActiveTab('history'),
                   },
                   {
                     key: 'settings',
-                    label: '皮膚與設定',
+                    label: '設定',
                     icon: SlidersHorizontal,
                     active: activeTab === 'settings',
-                    color: activeSkinUi.accentPrimary,
+                    color: '#FFFFFF',
                     badge: 0,
                     onClick: () => setActiveTab('settings'),
                   },
@@ -2647,27 +2814,16 @@ function BeatStageApp() {
                     title={item.label}
                     aria-label={item.label}
                     aria-current={item.active ? 'page' : undefined}
-                    style={
+                    className={`native-tap relative h-8 px-2.5 rounded-[8px] transition-colors shrink-0 flex items-center gap-1.5 text-xs font-medium whitespace-nowrap ${
                       item.active
-                        ? {
-                            color: item.color,
-                            backgroundColor: `${item.color}20`,
-                            borderColor: `${item.color}66`,
-                          }
-                        : undefined
-                    }
-                    className={`native-tap relative w-9 h-8 sm:w-10 sm:h-9 compact-landscape:w-8 compact-landscape:h-8 rounded-xl border transition-colors shrink-0 flex items-center justify-center ${
-                      item.active
-                        ? ''
-                        : 'border-transparent text-slate-400 hover:text-white hover:bg-white/[0.06]'
+                        ? 'bg-white/[0.14] text-white font-semibold'
+                        : 'text-[#8E8E93] hover:text-white hover:bg-white/[0.06]'
                     }`}
                   >
-                    <Icon className="w-[17px] h-[17px] shrink-0" />
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="hidden lg:inline">{item.label}</span>
                     {item.badge > 0 && (
-                      <span
-                        className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
-                        style={{ backgroundColor: item.color }}
-                      />
+                      <span className="w-1.5 h-1.5 rounded-full bg-white/80" />
                     )}
                   </button>
                 );
@@ -2679,24 +2835,20 @@ function BeatStageApp() {
             <button
               type="button"
               onClick={() => setSkinPickerOpen(true)}
-              style={{
-                borderColor: `${activeSkinUi.accentPrimary}50`,
-                backgroundColor: `${activeSkinUi.accentPrimary}18`,
-              }}
-              className="w-9 h-8 sm:w-9 sm:h-9 compact-landscape:w-8 compact-landscape:h-8 rounded-xl border hover:bg-white/10 text-white flex items-center justify-center transition-colors shrink-0"
-              title={`皮膚：${activeSkinConfig.name}`}
-              aria-label={`皮膚：${activeSkinConfig.name}`}
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-[10px] bg-white/[0.07] hover:bg-white/[0.14] text-white/90 flex items-center justify-center transition-colors shrink-0"
+              title="外觀"
+              aria-label="外觀"
             >
-              <Palette className="w-4 h-4 shrink-0" style={{ color: activeSkinUi.accentPrimary }} />
+              <Palette className="w-4 h-4 shrink-0" />
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('settings')}
-              className="h-8 sm:h-9 compact-landscape:h-8 px-2 sm:px-2.5 rounded-xl bg-amber-500/15 border border-amber-400/30 hover:bg-amber-500/25 text-xs font-mono-num font-bold text-amber-300 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
-              title="前往皮膚商店與工坊"
+              className="h-8 sm:h-9 px-2.5 rounded-[10px] bg-white/[0.07] hover:bg-white/[0.14] text-xs font-mono-num font-semibold text-white/90 flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
+              title="設定"
               aria-label={`金幣 ${wallet.coins}`}
             >
-              <Coins className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <Coins className="w-3.5 h-3.5 text-amber-300 shrink-0" />
               <span>{wallet.coins}</span>
             </button>
             <PWAInstallButton />
@@ -2812,10 +2964,10 @@ function BeatStageApp() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h1 className="font-display text-xl sm:text-2xl font-black tracking-tight text-white">
-                  匯入歌曲與本機自製譜面
+                  本機譜面
                 </h1>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  集中管理匯入的 .osz / .sus / 音樂檔與個人編輯器創作，支援隨時一鍵生成 EASY ~ EXPERT 多難度
+                <p className="text-xs text-[#8E8E93] mt-0.5">
+                  匯入 .osz / .sus / 音訊與個人創作
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -2830,7 +2982,7 @@ function BeatStageApp() {
                   className="native-tap h-10 px-4 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  匯入歌曲 / 譜面
+                  匯入
                 </button>
               </div>
             </div>
@@ -2864,9 +3016,9 @@ function BeatStageApp() {
                   className="w-9 h-9 mx-auto"
                   style={{ color: activeSkinUi.accentPrimary }}
                 />
-                <div className="text-sm font-bold text-white">尚未有匯入或自製譜面</div>
-                <p className="text-xs text-slate-400 max-w-md mx-auto">
-                  點選「匯入歌曲 / 譜面」上傳 .osz、.sus/.json 或自選歌曲音訊自動生成多難度，或在製譜編輯器中點「存至本機」，都會自動收錄在這裡。
+                <div className="text-sm font-semibold text-white">尚無本機譜面</div>
+                <p className="text-xs text-[#8E8E93] max-w-xs mx-auto">
+                  支援 .osz、.sus 與音訊檔匯入
                 </p>
                 <button
                   type="button"
@@ -3049,17 +3201,17 @@ function BeatStageApp() {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h1 className="font-display text-xl sm:text-2xl font-black tracking-tight text-white">
-                  社群自製譜面廣場
+                  社群譜面
                 </h1>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  遊玩玩家自製上傳的世界企劃與 osu! 譜面，或從曲庫選歌即時打擊製譜
+                <p className="text-xs text-[#8E8E93] mt-0.5">
+                  玩家自製上傳譜面
                 </p>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => void loadCommunity()}
-                  className="native-tap h-10 px-3.5 rounded-[12px] bg-white/[0.07] hover:bg-white/[0.12] text-xs font-medium text-slate-200 flex items-center gap-1.5 whitespace-nowrap"
+                  className="native-tap h-10 px-3.5 rounded-[12px] bg-white/[0.07] hover:bg-white/[0.12] text-xs font-medium text-white flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loadingCommunity ? 'animate-spin' : ''}`} />
                   重新整理
@@ -3075,20 +3227,20 @@ function BeatStageApp() {
                   className="native-tap h-10 px-4 text-xs font-bold flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <PenTool className="w-3.5 h-3.5" />
-                  選歌製作新譜面
+                  製譜
                 </button>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative flex-1 min-w-[200px]">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-[#8E8E93] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={communityQuery}
                   onChange={(e) => setCommunityQuery(e.target.value)}
-                  placeholder="搜尋社群譜面歌名、作者或難度..."
-                  className="w-full h-9 pl-8 pr-8 rounded-[11px] bg-black/30 border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-white/30"
+                  placeholder="搜尋歌名或作者"
+                  className="w-full h-9 pl-8 pr-8 rounded-[10px] bg-[#767680]/[0.22] border border-white/[0.06] text-[13px] text-white placeholder:text-[#8E8E93] focus:outline-none focus:bg-[#767680]/[0.3]"
                 />
                 {communityQuery && (
                   <button
@@ -3326,8 +3478,12 @@ function BeatStageApp() {
                         {item.title}
                       </div>
                       <div className="text-xs text-slate-400 truncate">
-                        {item.engine === 'sekai' ? 'SEKAI' : 'osu!'} · {item.difficulty} ·{' '}
-                        {new Date(item.playedAt).toLocaleDateString()}
+                        {item.engine === 'taiko'
+                          ? '太鼓達人'
+                          : item.engine === 'sekai'
+                            ? 'SEKAI'
+                            : 'osu!'}{' '}
+                        · {item.difficulty} · {new Date(item.playedAt).toLocaleDateString()}
                       </div>
                     </div>
                     <div className="text-right shrink-0">
@@ -3408,8 +3564,11 @@ function BeatStageApp() {
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    目前套用中皮膚
+                  <div className="flex items-center gap-2 text-[11px] font-semibold tracking-wider text-slate-400">
+                    <span>目前套用中</span>
+                    <span className="px-1.5 py-0.5 rounded-[5px] bg-white/[0.09] text-slate-200 font-medium tracking-normal">
+                      {getSkinTargetGameLabel(activeSkinConfig.targetGame)}
+                    </span>
                   </div>
                   <div className="font-display text-lg font-black text-white truncate">
                     {activeSkinConfig.name}
@@ -3444,9 +3603,9 @@ function BeatStageApp() {
 
               {/* One-tap horizontal rail of owned & favorited skins */}
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] text-slate-400">
-                  <span>已擁有皮膚快選（{ownedSkinsList.length} 款可即時切換）</span>
-                  <span>左右滑動挑選</span>
+                <div className="flex items-center justify-between text-[11px] text-[#8E8E93]">
+                  <span>已擁有 · {ownedSkinsList.length}</span>
+                  <span>左滑切換</span>
                 </div>
                 <div className="flex flex-nowrap items-center gap-2 overflow-x-auto no-scrollbar touch-pan-x pb-0.5">
                   {[...ownedSkinsList]
@@ -3508,31 +3667,26 @@ function BeatStageApp() {
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="text-sm font-bold text-white flex items-center gap-1.5">
-                    <ShoppingBag className="w-4 h-4 text-amber-400" />
-                    多皮膚管理庫與造型商店（共 {manageableSkins.length} 款）
+                  <div className="text-sm font-semibold text-white flex items-center gap-1.5">
+                    <ShoppingBag className="w-4 h-4 text-white/80" />
+                    外觀商店 · {manageableSkins.length}
                   </div>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    點擊星號可收藏常用皮膚，打完任意曲目賺取金幣解鎖，也可在工坊自製或以現有造型微調！
-                  </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-1 p-0.5 bg-white/[0.06] rounded-[11px]">
+                <div className="ios-segmented flex items-center">
                   {(
                     [
-                      ['all', '全部造型'],
+                      ['all', '全部'],
                       ['owned', '已擁有'],
-                      ['favorites', `最愛 (${favoriteSkinIds.length})`],
-                      ['community', '玩家市集'],
+                      ['favorites', `最愛 ${favoriteSkinIds.length}`],
+                      ['community', '市集'],
                     ] as const
                   ).map(([id, label]) => (
                     <button
                       key={id}
                       type="button"
                       onClick={() => setSkinFilter(id)}
-                      className={`h-8 px-2.5 rounded-[9px] text-xs font-semibold whitespace-nowrap transition-colors ${
-                        skinFilter === id
-                          ? 'bg-white/[0.15] text-white shadow-xs'
-                          : 'text-slate-400 hover:text-white'
+                      className={`ios-segment-btn px-2.5 h-[30px] text-[12px] whitespace-nowrap ${
+                        skinFilter === id ? 'ios-segment-btn-active' : ''
                       }`}
                     >
                       {label}
@@ -3541,15 +3695,31 @@ function BeatStageApp() {
                 </div>
               </div>
 
+              {/* Game Category Segmented Row */}
+              <div className="ios-segmented flex items-center w-full">
+                {SKIN_TARGET_GAME_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setSkinGameFilter(opt.id)}
+                    className={`ios-segment-btn flex-1 h-[32px] text-[12px] whitespace-nowrap ${
+                      skinGameFilter === opt.id ? 'ios-segment-btn-active' : ''
+                    }`}
+                  >
+                    {opt.id === 'all' ? '全遊戲' : opt.label}
+                  </button>
+                ))}
+              </div>
+
               {/* Search Bar for Skin Manager */}
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 text-[#8E8E93] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={skinManagerQuery}
                   onChange={(e) => setSkinManagerQuery(e.target.value)}
-                  placeholder="搜尋官方主題、玩家自製皮膚名稱或特色..."
-                  className="w-full h-9 pl-8 pr-8 rounded-[10px] bg-black/30 border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-white/30"
+                  placeholder="搜尋外觀"
+                  className="w-full h-9 pl-8 pr-8 rounded-[10px] bg-[#767680]/[0.22] border border-white/[0.06] text-[13px] text-white placeholder:text-[#8E8E93] focus:outline-none focus:bg-[#767680]/[0.3]"
                 />
                 {skinManagerQuery && (
                   <button
@@ -3564,182 +3734,247 @@ function BeatStageApp() {
               </div>
 
               {/* Built-in Theme Skins */}
-              {skinFilter !== 'community' && (
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold text-slate-400">
-                    官方主題系列皮膚（{NOTE_SKINS.length} 款風格）
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {NOTE_SKINS.filter((sk) => {
-                      if (skinFilter === 'owned' && !isSkinOwned(sk)) return false;
-                      if (skinFilter === 'favorites' && !favoriteSkinIds.includes(sk.id)) return false;
-                      const q = skinManagerQuery.trim().toLowerCase();
-                      if (q) {
-                        return (
-                          sk.name.toLowerCase().includes(q) ||
-                          sk.description.toLowerCase().includes(q) ||
-                          sk.themeStyle.toLowerCase().includes(q)
-                        );
-                      }
-                      return true;
-                    }).map((sk) => {
-                      const owned = isSkinOwned(sk);
-                      const selected = mods.skinId === sk.id;
-                      const isFav = favoriteSkinIds.includes(sk.id);
-                      const skUi = getSkinUiTheme(sk);
-                      return (
-                        <div
-                          key={sk.id}
-                          style={{
-                            background: skUi.bgGradient,
-                            borderColor: selected ? skUi.accentPrimary : skUi.borderColor,
-                          }}
-                          className={`p-3.5 rounded-[16px] border transition-colors flex flex-col justify-between gap-3 ${
-                            selected ? 'ring-1 ring-white/40 text-white shadow-lg' : 'text-slate-200'
-                          }`}
-                        >
-                          <div className="space-y-2">
-                            <div className="flex items-start justify-between gap-2">
-                              <span className="text-sm font-bold flex items-center gap-1.5 min-w-0">
-                                {sk.themeStyle === 'christmas' && (
-                                  <Snowflake className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                                )}
-                                {sk.themeStyle === 'sakura' && (
-                                  <Sparkles className="w-3.5 h-3.5 text-pink-300 shrink-0" />
-                                )}
-                                <span className="truncate">{sk.name}</span>
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => toggleFavoriteSkin(sk.id)}
-                                className="native-tap w-7 h-7 rounded-[8px] bg-black/35 hover:bg-black/55 flex items-center justify-center shrink-0"
-                                title={isFav ? '取消最愛' : '加入最愛'}
-                                aria-label={isFav ? '取消最愛' : '加入最愛'}
-                              >
-                                <Star
-                                  className={`w-3.5 h-3.5 ${
-                                    isFav ? 'text-amber-400 fill-amber-400' : 'text-slate-400'
-                                  }`}
-                                />
-                              </button>
-                            </div>
-
-                            {/* 4-Note Color & Shape Preview Strip */}
-                            <div className="grid grid-cols-4 gap-1.5 bg-black/45 border border-white/10 rounded-[10px] p-1.5">
-                              {(
-                                [
-                                  ['TAP', sk.sekai.tapFill],
-                                  ['CRIT', sk.sekai.critFill],
-                                  ['FLICK', sk.sekai.flickFill],
-                                  ['SLIDE', sk.sekai.slideFill],
-                                ] as const
-                              ).map(([lbl, fill]) => (
-                                <div key={lbl} className="flex flex-col items-center gap-0.5">
-                                  <span
-                                    className="h-2.5 w-full border border-white/75"
-                                    style={{
-                                      backgroundColor: fill,
-                                      borderRadius:
-                                        sk.themeStyle === 'pixel'
-                                          ? '2px'
-                                          : sk.themeStyle === 'ocean' || sk.themeStyle === 'citrus'
-                                            ? '999px'
-                                            : sk.themeStyle === 'cyber' ||
-                                                sk.themeStyle === 'gothic' ||
-                                                sk.themeStyle === 'crimson'
-                                              ? '3px'
-                                              : '5px',
-                                    }}
-                                  />
-                                  <span className="text-[9px] font-mono-num text-slate-400 leading-none">
-                                    {lbl}
-                                  </span>
+              {skinFilter !== 'community' && (() => {
+                const q = skinManagerQuery.trim().toLowerCase();
+                const filteredOfficial = NOTE_SKINS.filter((sk) => {
+                  if (skinFilter === 'owned' && !isSkinOwned(sk)) return false;
+                  if (skinFilter === 'favorites' && !favoriteSkinIds.includes(sk.id)) return false;
+                  if (!matchesSkinGameFilter(sk, skinGameFilter)) return false;
+                  if (q) {
+                    return (
+                      sk.name.toLowerCase().includes(q) ||
+                      sk.description.toLowerCase().includes(q) ||
+                      sk.themeStyle.toLowerCase().includes(q) ||
+                      getSkinTargetGameLabel(sk.targetGame).toLowerCase().includes(q)
+                    );
+                  }
+                  return true;
+                });
+                return (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs font-semibold text-slate-400">
+                      <span>精選主題 · {filteredOfficial.length} / {NOTE_SKINS.length}</span>
+                      <span className="text-[11px] font-normal text-[#8E8E93]">全數含太鼓專屬舞台</span>
+                    </div>
+                    {filteredOfficial.length === 0 ? (
+                      <div className="rounded-[14px] bg-white/[0.02] border border-dashed border-white/10 py-5 text-center text-xs text-slate-400">
+                        此分類暫無符合條件的官方皮膚
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {filteredOfficial.map((sk) => {
+                          const owned = isSkinOwned(sk);
+                          const selected = mods.skinId === sk.id;
+                          const isFav = favoriteSkinIds.includes(sk.id);
+                          const skUi = getSkinUiTheme(sk);
+                          const skTaiko = getTaikoSkinTheme(sk);
+                          return (
+                            <div
+                              key={sk.id}
+                              style={{
+                                background: skUi.bgGradient,
+                                borderColor: selected ? skUi.accentPrimary : skUi.borderColor,
+                              }}
+                              className={`p-3.5 rounded-[16px] border transition-colors flex flex-col justify-between gap-3 ${
+                                selected ? 'ring-1 ring-white/40 text-white shadow-lg' : 'text-slate-200'
+                              }`}
+                            >
+                              <div className="space-y-2">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0 space-y-1">
+                                    <span className="text-sm font-bold flex items-center gap-1.5 min-w-0">
+                                      {sk.themeStyle === 'matsuri' && (
+                                        <Drum className="w-3.5 h-3.5 text-orange-300 shrink-0" />
+                                      )}
+                                      {sk.themeStyle === 'christmas' && (
+                                        <Snowflake className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                                      )}
+                                      {sk.themeStyle === 'sakura' && (
+                                        <Sparkles className="w-3.5 h-3.5 text-pink-300 shrink-0" />
+                                      )}
+                                      {sk.themeStyle === 'cyber' && (
+                                        <Zap className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                                      )}
+                                      {sk.themeStyle === 'ocean' && (
+                                        <Waves className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                                      )}
+                                      {sk.themeStyle === 'pixel' && (
+                                        <Gamepad2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                                      )}
+                                      {sk.themeStyle === 'matcha' && (
+                                        <Leaf className="w-3.5 h-3.5 text-lime-300 shrink-0" />
+                                      )}
+                                      {sk.themeStyle === 'gothic' && (
+                                        <Moon className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                                      )}
+                                      <span className="truncate">{sk.name}</span>
+                                    </span>
+                                    <div className="flex items-center gap-1.5 text-[10px] text-slate-300/90">
+                                      <span className="px-1.5 py-0.5 rounded-[5px] bg-black/40 border border-white/10 font-medium">
+                                        {getSkinTargetGameLabel(sk.targetGame)}
+                                      </span>
+                                      <span className="text-slate-400 truncate">
+                                        太鼓舞台 · {skTaiko.plaqueTitle || '專屬紋飾'}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleFavoriteSkin(sk.id)}
+                                    className="native-tap w-8 h-8 rounded-[8px] bg-black/35 hover:bg-black/55 flex items-center justify-center shrink-0"
+                                    title={isFav ? '取消最愛' : '加入最愛'}
+                                    aria-label={isFav ? '取消最愛' : '加入最愛'}
+                                  >
+                                    <Star
+                                      className={`w-3.5 h-3.5 ${
+                                        isFav ? 'text-amber-400 fill-amber-400' : 'text-slate-400'
+                                      }`}
+                                    />
+                                  </button>
                                 </div>
-                              ))}
-                            </div>
 
-                            <div className="text-xs text-slate-300/80 leading-relaxed line-clamp-2">
-                              {sk.description}
-                            </div>
-                          </div>
+                                {/* SEKAI 4-Note + Taiko Don/Kat Preview Strip */}
+                                <div className="flex items-center gap-2 bg-black/45 border border-white/10 rounded-[10px] p-1.5">
+                                  <div className="flex-1 grid grid-cols-4 gap-1.5">
+                                    {(
+                                      [
+                                        ['TAP', sk.sekai.tapFill],
+                                        ['CRIT', sk.sekai.critFill],
+                                        ['FLICK', sk.sekai.flickFill],
+                                        ['SLIDE', sk.sekai.slideFill],
+                                      ] as const
+                                    ).map(([lbl, fill]) => (
+                                      <div key={lbl} className="flex flex-col items-center gap-0.5">
+                                        <span
+                                          className="h-2.5 w-full border border-white/75"
+                                          style={{
+                                            backgroundColor: fill,
+                                            borderRadius:
+                                              sk.themeStyle === 'pixel'
+                                                ? '2px'
+                                                : sk.themeStyle === 'ocean'
+                                                  ? '999px'
+                                                  : sk.themeStyle === 'cyber' ||
+                                                      sk.themeStyle === 'gothic'
+                                                    ? '3px'
+                                                    : '5px',
+                                          }}
+                                        />
+                                        <span className="text-[9px] font-mono-num text-slate-400 leading-none">
+                                          {lbl}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                  <div
+                                    className="flex flex-col items-center gap-0.5 pl-2 border-l border-white/10 shrink-0"
+                                    title="太鼓 咚 / 咔"
+                                  >
+                                    <div className="flex items-center gap-1">
+                                      <span
+                                        className="w-3 h-3 rounded-full border border-white/80"
+                                        style={{ backgroundColor: skTaiko.donColor }}
+                                      />
+                                      <span
+                                        className="w-3 h-3 rounded-full border border-white/80"
+                                        style={{ backgroundColor: skTaiko.katColor }}
+                                      />
+                                    </div>
+                                    <span className="text-[9px] font-mono-num text-slate-400 leading-none">
+                                      太鼓
+                                    </span>
+                                  </div>
+                                </div>
 
-                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.08]">
-                            <span className="text-xs font-mono-num text-amber-300">
-                              {sk.price === 0
-                                ? '免費皮膚'
-                                : owned
-                                  ? '已擁有'
-                                  : `${sk.price} 金幣`}
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => openWorkshopFromTemplate(sk)}
-                                className="native-tap h-9 w-9 rounded-[10px] bg-black/35 hover:bg-black/55 border border-white/10 flex items-center justify-center text-slate-300"
-                                title="以此造型為底稿在工坊自製"
-                                aria-label="複製微調"
-                              >
-                                <Copy className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleBuyOrEquipSkin(sk, false)}
-                                style={
-                                  selected
-                                    ? {
-                                        backgroundColor: skUi.accentPrimary,
-                                        color: skUi.accentOnPrimary,
-                                      }
-                                    : undefined
-                                }
-                                className={`native-tap h-9 px-3 rounded-[10px] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap ${
-                                  selected
-                                    ? ''
+                                <div className="text-xs text-slate-300/80 leading-relaxed line-clamp-2">
+                                  {sk.description}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.08]">
+                                <span className="text-xs font-mono-num text-amber-300">
+                                  {sk.price === 0
+                                    ? '免費'
                                     : owned
-                                      ? 'bg-white/15 hover:bg-white/25 text-white'
-                                      : wallet.coins >= sk.price
-                                        ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
-                                        : 'bg-white/5 text-slate-400'
-                                }`}
-                              >
-                                {selected ? (
-                                  <>
-                                    <Check className="w-3.5 h-3.5" />
-                                    使用中
-                                  </>
-                                ) : owned ? (
-                                  '套用皮膚'
-                                ) : (
-                                  <>
-                                    <Lock className="w-3.5 h-3.5" />
-                                    購買解鎖
-                                  </>
-                                )}
-                              </button>
+                                      ? '已擁有'
+                                      : `${sk.price} 金幣`}
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => openWorkshopFromTemplate(sk)}
+                                    className="native-tap h-9 w-9 rounded-[10px] bg-black/35 hover:bg-black/55 border border-white/10 flex items-center justify-center text-slate-300"
+                                    title="以此造型為底稿在工坊自製"
+                                    aria-label="複製微調"
+                                  >
+                                    <Copy className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleBuyOrEquipSkin(sk, false)}
+                                    style={
+                                      selected
+                                        ? {
+                                            backgroundColor: skUi.accentPrimary,
+                                            color: skUi.accentOnPrimary,
+                                          }
+                                        : undefined
+                                    }
+                                    className={`native-tap h-9 px-3 rounded-[10px] text-xs font-bold flex items-center gap-1.5 whitespace-nowrap ${
+                                      selected
+                                        ? ''
+                                        : owned
+                                          ? 'bg-white/15 hover:bg-white/25 text-white'
+                                          : wallet.coins >= sk.price
+                                            ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                                            : 'bg-white/5 text-slate-400'
+                                    }`}
+                                  >
+                                    {selected ? (
+                                      <>
+                                        <Check className="w-3.5 h-3.5" />
+                                        使用中
+                                      </>
+                                    ) : owned ? (
+                                      '套用'
+                                    ) : (
+                                      <>
+                                        <Lock className="w-3.5 h-3.5" />
+                                        解鎖
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              </div>
                             </div>
-                          </div>
-                        </div>
-                      );
-                    })}
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Player Created & Community Skin Shop */}
               <div className="pt-3 border-t border-white/[0.07] space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs font-semibold text-slate-400">
-                    玩家自繪工坊 / 社群皮膚商店
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-300">
+                      玩家創作市集
+                    </div>
+                    <div className="text-[11px] text-[#8E8E93]">
+                      無需登入即可直接上傳自製皮膚
+                    </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => void loadCommunitySkins()}
-                    className="native-tap h-8 px-2.5 rounded-[10px] bg-white/[0.06] hover:bg-white/10 text-[11px] text-slate-300 flex items-center gap-1 whitespace-nowrap"
+                    className="native-tap h-8 px-2.5 rounded-[10px] bg-white/[0.06] hover:bg-white/10 text-[11px] text-slate-300 flex items-center gap-1 whitespace-nowrap shrink-0"
                   >
                     <RefreshCw
                       className={`w-3 h-3 ${loadingCommunitySkins ? 'animate-spin' : ''}`}
                     />
-                    重新整理商店
+                    重整
                   </button>
                 </div>
 
@@ -3756,11 +3991,13 @@ function BeatStageApp() {
                     if (skinFilter === 'owned' && !isSkinOwned(skin)) return false;
                     if (skinFilter === 'favorites' && !favoriteSkinIds.includes(skin.id)) return false;
                     if (skinFilter === 'community' && !isCommunity) return false;
+                    if (!matchesSkinGameFilter(skin, skinGameFilter)) return false;
                     if (q) {
                       return (
                         skin.name.toLowerCase().includes(q) ||
                         (skin.description || '').toLowerCase().includes(q) ||
-                        (skin.authorName || '').toLowerCase().includes(q)
+                        (skin.authorName || '').toLowerCase().includes(q) ||
+                        getSkinTargetGameLabel(skin.targetGame).toLowerCase().includes(q)
                       );
                     }
                     return true;
@@ -3768,9 +4005,9 @@ function BeatStageApp() {
 
                   if (list.length === 0) {
                     return (
-                      <div className="rounded-[16px] bg-white/[0.02] border border-dashed border-white/10 p-6 text-center space-y-2">
+                      <div className="rounded-[16px] bg-white/[0.02] border border-dashed border-white/10 p-6 text-center space-y-2.5">
                         <div className="text-xs text-slate-400">
-                          目前尚未建立或符合搜尋條件的玩家自製皮膚
+                          此遊戲分類尚未有玩家上架的皮膚
                         </div>
                         <button
                           type="button"
@@ -3778,9 +4015,9 @@ function BeatStageApp() {
                             setEditingSkin(null);
                             setWorkshopOpen(true);
                           }}
-                          className="native-tap h-9 px-3.5 rounded-[10px] bg-teal-500/20 border border-teal-400/40 text-teal-200 text-xs font-semibold hover:bg-teal-500/30"
+                          className="native-tap h-9 px-3.5 rounded-[10px] bg-white/12 border border-white/15 text-white text-xs font-semibold hover:bg-white/20"
                         >
-                          立即前往皮膚工坊手繪一套！
+                          開啟皮膚工坊（免登入上傳）
                         </button>
                       </div>
                     );
@@ -3794,6 +4031,10 @@ function BeatStageApp() {
                         const isFav = favoriteSkinIds.includes(skin.id);
                         const isAuthor =
                           !isCommunity || (user && skin.authorId === user.uid);
+                        const customTaiko = getTaikoSkinTheme(skin);
+                        const hasAnyBg =
+                          (skin.bgMode === 'custom' && Boolean(skin.assets.background)) ||
+                          Boolean(skin.assets.taikoBg);
                         return (
                           <div
                             key={skin.id}
@@ -3805,11 +4046,15 @@ function BeatStageApp() {
                           >
                             <div className="space-y-2">
                               <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0">
-                                  <div className="text-sm font-bold truncate">{skin.name}</div>
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span className="text-sm font-bold truncate">{skin.name}</span>
+                                    <span className="px-1.5 py-0.5 rounded-[5px] bg-white/[0.08] text-[10px] text-slate-200 font-medium shrink-0">
+                                      {getSkinTargetGameLabel(skin.targetGame)}
+                                    </span>
+                                  </div>
                                   <div className="text-[11px] text-slate-400 truncate">
-                                    作者 {skin.authorName || '匿名創作者'} ·{' '}
-                                    {skin.bgMode === 'custom' ? '自訂背景' : '跟隨歌曲封面'}
+                                    {skin.authorName || '匿名創作者'}
                                     {isCommunity && typeof skin.purchasesCount === 'number'
                                       ? ` · ${skin.purchasesCount} 人擁有`
                                       : ''}
@@ -3817,12 +4062,12 @@ function BeatStageApp() {
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0">
                                   <span className="text-xs font-mono-num font-bold text-amber-300">
-                                    {skin.price === 0 ? '免費' : `${skin.price} 金幣`}
+                                    {skin.price === 0 ? '免費' : `${skin.price}`}
                                   </span>
                                   <button
                                     type="button"
                                     onClick={() => toggleFavoriteSkin(skin.id)}
-                                    className="native-tap w-7 h-7 rounded-[8px] bg-black/35 hover:bg-black/55 flex items-center justify-center"
+                                    className="native-tap w-8 h-8 rounded-[8px] bg-black/35 hover:bg-black/55 flex items-center justify-center"
                                     title={isFav ? '取消最愛' : '加入最愛'}
                                   >
                                     <Star
@@ -3834,38 +4079,103 @@ function BeatStageApp() {
                                 </div>
                               </div>
 
-                              {/* Miniature custom asset strip */}
-                              <div className="flex items-center gap-1.5 bg-[#07080C]/70 rounded-[10px] p-1.5 border border-white/[0.05]">
-                                {(['tap', 'critical', 'flick', 'slide'] as const).map((partKey) => {
-                                  const src = skin.assets[partKey];
-                                  return src ? (
-                                    <img
-                                      key={partKey}
-                                      src={src}
-                                      alt={partKey}
-                                      className="h-5 w-10 object-contain"
-                                    />
-                                  ) : (
-                                    <span
-                                      key={partKey}
-                                      className="h-3 w-8 rounded-sm opacity-75"
-                                      style={{
-                                        backgroundColor:
-                                          partKey === 'tap'
-                                            ? skin.sekai.tapFill
-                                            : partKey === 'critical'
-                                              ? skin.sekai.critFill
-                                              : partKey === 'flick'
-                                                ? skin.sekai.flickFill
-                                                : skin.sekai.slideFill,
-                                      }}
-                                    />
-                                  );
-                                })}
-                                {skin.bgMode === 'custom' && skin.assets.background && (
-                                  <span className="ml-auto text-[10px] text-pink-300 flex items-center gap-0.5">
+                              {/* Miniature custom asset strip across games */}
+                              <div className="flex items-center gap-1.5 bg-[#07080C]/70 rounded-[10px] p-1.5 border border-white/[0.05] overflow-hidden">
+                                {skin.targetGame === 'osu' ? (
+                                  <>
+                                    {skin.assets.osuCircle ? (
+                                      <img
+                                        src={skin.assets.osuCircle}
+                                        alt="osu circle"
+                                        className="h-6 w-6 object-contain rounded-full"
+                                      />
+                                    ) : (
+                                      skin.osu.comboColors.slice(0, 4).map((c, idx) => (
+                                        <span
+                                          key={idx}
+                                          className="w-5 h-5 rounded-full border-2 border-white/80"
+                                          style={{ backgroundColor: c }}
+                                        />
+                                      ))
+                                    )}
+                                    {skin.assets.osuCursor && (
+                                      <img
+                                        src={skin.assets.osuCursor}
+                                        alt="osu cursor"
+                                        className="h-5 w-5 object-contain"
+                                      />
+                                    )}
+                                  </>
+                                ) : skin.targetGame === 'taiko' ? (
+                                  <>
+                                    {skin.assets.don ? (
+                                      <img src={skin.assets.don} alt="don" className="h-6 w-6 object-contain" />
+                                    ) : (
+                                      <span
+                                        className="w-5 h-5 rounded-full border-2 border-white/80"
+                                        style={{ backgroundColor: customTaiko.donColor }}
+                                      />
+                                    )}
+                                    {skin.assets.kat ? (
+                                      <img src={skin.assets.kat} alt="kat" className="h-6 w-6 object-contain" />
+                                    ) : (
+                                      <span
+                                        className="w-5 h-5 rounded-full border-2 border-white/80"
+                                        style={{ backgroundColor: customTaiko.katColor }}
+                                      />
+                                    )}
+                                    {skin.assets.taikoBg && (
+                                      <img
+                                        src={skin.assets.taikoBg}
+                                        alt="taiko bg"
+                                        className="h-5 w-10 object-cover rounded-[4px] border border-white/15 ml-0.5"
+                                      />
+                                    )}
+                                  </>
+                                ) : (
+                                  <>
+                                    {(['tap', 'critical', 'flick', 'slide'] as const).map((partKey) => {
+                                      const src = skin.assets[partKey];
+                                      return src ? (
+                                        <img
+                                          key={partKey}
+                                          src={src}
+                                          alt={partKey}
+                                          className="h-5 w-9 object-contain"
+                                        />
+                                      ) : (
+                                        <span
+                                          key={partKey}
+                                          className="h-2.5 w-7 rounded-sm opacity-85"
+                                          style={{
+                                            backgroundColor:
+                                              partKey === 'tap'
+                                                ? skin.sekai.tapFill
+                                                : partKey === 'critical'
+                                                  ? skin.sekai.critFill
+                                                  : partKey === 'flick'
+                                                    ? skin.sekai.flickFill
+                                                    : skin.sekai.slideFill,
+                                          }}
+                                        />
+                                      );
+                                    })}
+                                    <span className="flex items-center gap-0.5 pl-1.5 ml-0.5 border-l border-white/10">
+                                      <span
+                                        className="w-2.5 h-2.5 rounded-full border border-white/75"
+                                        style={{ backgroundColor: customTaiko.donColor }}
+                                      />
+                                      <span
+                                        className="w-2.5 h-2.5 rounded-full border border-white/75"
+                                        style={{ backgroundColor: customTaiko.katColor }}
+                                      />
+                                    </span>
+                                  </>
+                                )}
+                                {hasAnyBg && (
+                                  <span className="ml-auto text-[10px] text-pink-300 flex items-center gap-0.5 shrink-0">
                                     <ImageIcon className="w-3 h-3" />
-                                    含背景
+                                    背景
                                   </span>
                                 )}
                               </div>
@@ -3897,7 +4207,7 @@ function BeatStageApp() {
                                     使用中
                                   </>
                                 ) : owned ? (
-                                  '套用皮膚'
+                                  '套用'
                                 ) : (
                                   <>
                                     <Lock className="w-3.5 h-3.5" />
@@ -4024,22 +4334,28 @@ function BeatStageApp() {
               className="backdrop-blur-xl border p-4 sm:p-5 space-y-4"
             >
               <SettingToggle
-                label="自動演示 (Autoplay)"
-                desc="系統自動精準打擊所有音符，適合欣賞譜面或試聽"
+                label="自動演示"
+                desc="自動擊打所有音符"
                 checked={mods.autoPlay}
                 onChange={(v) => setMods((m) => ({ ...m, autoPlay: v }))}
               />
               <SettingToggle
-                label="不死模式 (No Fail)"
-                desc="血量歸零也不會中斷遊戲，安心練習高難度譜面"
+                label="不死模式"
+                desc="血量歸零不中斷"
                 checked={mods.noFail}
                 onChange={(v) => setMods((m) => ({ ...m, noFail: v }))}
               />
               <SettingToggle
-                label="世界企劃鏡像譜面 (Mirror)"
-                desc="將 SEKAI 軌道左右反轉"
+                label="鏡像譜面"
+                desc="SEKAI 軌道左右反轉"
                 checked={mods.mirror}
                 onChange={(v) => setMods((m) => ({ ...m, mirror: v }))}
+              />
+              <SettingToggle
+                label="太鼓震動"
+                desc="12ms 觸控回饋"
+                checked={mods.hapticsEnabled !== false}
+                onChange={(v) => setMods((m) => ({ ...m, hapticsEnabled: v }))}
               />
 
               <div className="pt-2 border-t border-white/[0.07] space-y-3">
@@ -4075,8 +4391,8 @@ function BeatStageApp() {
 
               <div className="pt-2 border-t border-white/[0.07] space-y-2">
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-slate-200 font-medium">SEKAI 下落流速</span>
-                  <span className="font-mono-num text-teal-400">
+                  <span className="text-white font-medium">下落流速</span>
+                  <span className="font-mono-num text-[#8E8E93]">
                     {mods.sekaiNoteSpeed.toFixed(1)}
                   </span>
                 </div>
@@ -4089,14 +4405,14 @@ function BeatStageApp() {
                   onChange={(e) =>
                     setMods((m) => ({ ...m, sekaiNoteSpeed: Number(e.target.value) }))
                   }
-                  className="w-full accent-teal-400"
+                  className="w-full accent-white"
                 />
               </div>
 
               <div className="pt-2 border-t border-white/[0.07] space-y-2">
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-slate-200 font-medium">音訊延遲校正 (Offset)</span>
-                  <span className="font-mono-num text-slate-300">
+                  <span className="text-white font-medium">音訊延遲</span>
+                  <span className="font-mono-num text-[#8E8E93]">
                     {mods.audioOffsetMs > 0 ? `+${mods.audioOffsetMs}` : mods.audioOffsetMs} ms
                   </span>
                 </div>
@@ -4109,14 +4425,21 @@ function BeatStageApp() {
                   onChange={(e) =>
                     setMods((m) => ({ ...m, audioOffsetMs: Number(e.target.value) }))
                   }
-                  className="w-full accent-pink-500"
+                  className="w-full accent-white"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowGlobalCalibrator(true)}
+                  className="native-tap w-full h-10 rounded-[12px] bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.09] text-xs font-semibold text-white transition-colors"
+                >
+                  節拍器校準
+                </button>
               </div>
 
               <div className="pt-2 border-t border-white/[0.07] space-y-2">
                 <div className="flex items-center justify-between text-sm">
-                  <span className="text-slate-200 font-medium">背景暗化程度</span>
-                  <span className="font-mono-num text-slate-300">
+                  <span className="text-white font-medium">背景暗化</span>
+                  <span className="font-mono-num text-[#8E8E93]">
                     {Math.round(mods.bgDim * 100)}%
                   </span>
                 </div>
@@ -4127,14 +4450,14 @@ function BeatStageApp() {
                   step={0.05}
                   value={mods.bgDim}
                   onChange={(e) => setMods((m) => ({ ...m, bgDim: Number(e.target.value) }))}
-                  className="w-full accent-pink-500"
+                  className="w-full accent-white"
                 />
               </div>
 
               <div className="pt-3 border-t border-white/[0.07] space-y-2">
-                <div className="text-sm font-medium text-white">代理後端網址</div>
-                <p className="text-xs text-slate-400">
-                  靜態網頁環境（如 GitHub Pages）預設連線至 {DEFAULT_BACKEND_URL}；如需改用自架伺服器可在此修改並儲存。
+                <div className="text-sm font-medium text-white">代理伺服器</div>
+                <p className="text-xs text-[#8E8E93]">
+                  預設 {DEFAULT_BACKEND_URL}
                 </p>
                 <div className="flex gap-2">
                   <input
@@ -4190,50 +4513,28 @@ function BeatStageApp() {
           <div className="flex-1 min-h-0 grid grid-cols-1 wide:grid-cols-[minmax(300px,47%)_1fr] lg:grid-cols-[460px_1fr] gap-2 sm:gap-4 lg:gap-6">
             {/* Left / Portrait Main Column: Native Controls + Edge-to-Edge CD Arc + Bottom Deck */}
             <section className="flex flex-col min-h-0 gap-2 compact-landscape:gap-1.5">
-              {/* Mobile Portrait Segmented Engine Switcher */}
-              <div
-                className="grid grid-cols-2 gap-0.5 p-0.5 border wide:hidden shrink-0"
-                style={{
-                  backgroundColor: activeSkinUi.surfaceBg,
-                  borderColor: activeSkinUi.borderColor,
-                  borderRadius: activeSkinUi.radiusButton,
-                }}
-              >
+              {/* Mobile Native iOS Segmented Engine Switcher */}
+              <div className="ios-segmented wide:hidden shrink-0">
                 <button
                   type="button"
                   onClick={() => setEngine('sekai')}
-                  style={
-                    engine === 'sekai'
-                      ? {
-                          backgroundColor: activeSkinUi.accentPrimary,
-                          color: activeSkinUi.accentOnPrimary,
-                          borderRadius: `calc(${activeSkinUi.radiusButton} - 2px)`,
-                        }
-                      : { borderRadius: `calc(${activeSkinUi.radiusButton} - 2px)` }
-                  }
-                  className={`h-8 text-xs font-bold transition-all whitespace-nowrap ${
-                    engine === 'sekai' ? 'shadow-sm' : 'text-slate-400 hover:text-white'
-                  }`}
+                  className={`ios-segment-btn ${engine === 'sekai' ? 'ios-segment-btn-active' : ''}`}
                 >
-                  世界企劃 SEKAI
+                  SEKAI
                 </button>
                 <button
                   type="button"
                   onClick={() => setEngine('osu')}
-                  style={
-                    engine === 'osu'
-                      ? {
-                          backgroundColor: activeSkinUi.accentSecondary,
-                          color: '#FFFFFF',
-                          borderRadius: `calc(${activeSkinUi.radiusButton} - 2px)`,
-                        }
-                      : { borderRadius: `calc(${activeSkinUi.radiusButton} - 2px)` }
-                  }
-                  className={`h-8 text-xs font-bold transition-all whitespace-nowrap ${
-                    engine === 'osu' ? 'shadow-sm' : 'text-slate-400 hover:text-white'
-                  }`}
+                  className={`ios-segment-btn ${engine === 'osu' ? 'ios-segment-btn-active' : ''}`}
                 >
-                  osu! 曲庫
+                  osu!
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEngine('taiko')}
+                  className={`ios-segment-btn ${engine === 'taiko' ? 'ios-segment-btn-active' : ''}`}
+                >
+                  太鼓
                 </button>
               </div>
 
@@ -4257,17 +4558,8 @@ function BeatStageApp() {
                       window.setTimeout(() => setSearchFocused(false), 160);
                     }}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder={
-                      engine === 'osu'
-                        ? '搜尋 osu! 歌名、歌手或譜師...'
-                        : '搜尋世界企劃歌名 / 羅馬拼音 / 角色名...'
-                    }
-                    style={{
-                      backgroundColor: activeSkinUi.surfaceBg,
-                      borderColor: searchFocused ? activeSkinUi.accentPrimary : activeSkinUi.borderColor,
-                      borderRadius: activeSkinUi.radiusButton,
-                    }}
-                    className="w-full h-10 compact-landscape:h-9 pl-9 pr-16 border text-xs sm:text-sm text-white placeholder:text-slate-500 focus:outline-none transition-colors"
+                    placeholder="搜尋歌曲或歌手"
+                    className="w-full h-9 pl-9 pr-14 rounded-[10px] bg-[#767680]/[0.22] text-[14px] text-white placeholder:text-[#8E8E93] focus:outline-none focus:bg-[#767680]/[0.32] transition-colors"
                   />
                   {query && (
                     <button
@@ -4275,7 +4567,7 @@ function BeatStageApp() {
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => runImmediateSearch('')}
                       aria-label="清除搜尋"
-                      className="absolute right-10 w-7 h-7 flex items-center justify-center rounded-full text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
+                      className="absolute right-10 w-6 h-6 flex items-center justify-center rounded-full bg-white/15 text-[#E5E5EA] hover:bg-white/25 transition-colors"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -4283,15 +4575,7 @@ function BeatStageApp() {
                   <button
                     type="submit"
                     aria-label="搜尋"
-                    style={{
-                      backgroundColor:
-                        engine === 'sekai'
-                          ? activeSkinUi.accentPrimary
-                          : activeSkinUi.accentSecondary,
-                      color: engine === 'sekai' ? activeSkinUi.accentOnPrimary : '#FFFFFF',
-                      borderRadius: `calc(${activeSkinUi.radiusButton} - 3px)`,
-                    }}
-                    className="native-tap absolute right-1.5 h-7 compact-landscape:h-6.5 px-2.5 text-[11px] font-bold whitespace-nowrap"
+                    className="native-tap absolute right-1.5 h-7 px-2.5 rounded-[7px] bg-white/[0.14] hover:bg-white/[0.22] text-[12px] font-semibold text-white whitespace-nowrap"
                   >
                     搜尋
                   </button>
@@ -4307,7 +4591,7 @@ function BeatStageApp() {
                     }}
                     className="absolute left-0 right-0 top-full mt-1.5 z-50 border backdrop-blur-2xl shadow-2xl p-3 space-y-2.5"
                   >
-                    {engine === 'sekai' && sonolusServer === 'sekai' && (
+                    {engine === 'sekai' && sonolusServer !== 'untitled' && (
                       <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/[0.08]">
                         <span className="text-[11px] text-slate-400 flex items-center gap-1 shrink-0">
                           <ArrowUpDown className="w-3 h-3" />
@@ -4317,6 +4601,7 @@ function BeatStageApp() {
                           {(
                             [
                               ['newest', '最新收錄'],
+                              ['oldest', '最早收錄'],
                               ['level_desc', '難度高→低'],
                               ['level_asc', '難度低→高'],
                             ] as const
@@ -4369,7 +4654,11 @@ function BeatStageApp() {
 
                     <div className="space-y-1">
                       <div className="text-[10px] font-semibold text-slate-400">
-                        {engine === 'sekai' ? '角色 / 熱門推薦搜尋' : 'osu! 熱門推薦'}
+                        {engine === 'sekai'
+                          ? '角色 / 熱門推薦搜尋'
+                          : engine === 'taiko'
+                            ? '太鼓達人熱門推薦'
+                            : 'osu! 熱門推薦'}
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {quickSearchPresets.map((preset) => (
@@ -4392,29 +4681,41 @@ function BeatStageApp() {
               </form>
 
               {engine === 'osu' ? (
-                <div
-                  className="flex items-center gap-0.5 p-0.5 border shrink-0"
-                  style={{
-                    backgroundColor: activeSkinUi.surfaceBg,
-                    borderColor: activeSkinUi.borderColor,
-                    borderRadius: activeSkinUi.radiusButton,
-                  }}
-                >
+                <div className="ios-segmented shrink-0">
                   {(
                     [
-                      ['ranked', 'Ranked 正式'],
-                      ['loved', 'Loved 精選'],
-                      ['all', '全部譜面'],
+                      ['all', '全部'],
+                      ['ranked', '官方'],
+                      ['loved', '精選'],
                     ] as const
                   ).map(([val, label]) => (
                     <button
                       key={val}
                       type="button"
                       onClick={() => setOsuStatus(val)}
-                      className={`flex-1 h-7 rounded-[9px] text-[11px] sm:text-xs font-semibold transition-all whitespace-nowrap ${
-                        osuStatus === val
-                          ? 'bg-white/[0.16] text-white shadow-xs'
-                          : 'text-slate-400 hover:text-white'
+                      className={`ios-segment-btn ${
+                        osuStatus === val ? 'ios-segment-btn-active' : ''
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              ) : engine === 'taiko' ? (
+                <div className="ios-segmented shrink-0">
+                  {(
+                    [
+                      ['all', '全部'],
+                      ['native', '原生'],
+                      ['ranked', '官方'],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setTaikoFilter(val)}
+                      className={`ios-segment-btn ${
+                        taikoFilter === val ? 'ios-segment-btn-active' : ''
                       }`}
                     >
                       {label}
@@ -4422,46 +4723,25 @@ function BeatStageApp() {
                   ))}
                 </div>
               ) : (
-                <div
-                  className="flex items-center gap-0.5 p-0.5 border shrink-0"
-                  style={{
-                    backgroundColor: activeSkinUi.surfaceBg,
-                    borderColor: activeSkinUi.borderColor,
-                    borderRadius: activeSkinUi.radiusButton,
-                  }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setSonolusServer('sekai')}
-                    style={
-                      sonolusServer === 'sekai'
-                        ? { color: activeSkinUi.accentPrimary }
-                        : undefined
-                    }
-                    className={`flex-1 h-7 rounded-[9px] text-[11px] sm:text-xs font-semibold transition-all whitespace-nowrap ${
-                      sonolusServer === 'sekai'
-                        ? 'bg-white/[0.15] shadow-xs'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    Sekai.best 官方譜面
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSonolusServer('untitled')}
-                    style={
-                      sonolusServer === 'untitled'
-                        ? { color: activeSkinUi.accentPrimary }
-                        : undefined
-                    }
-                    className={`flex-1 h-7 rounded-[9px] text-[11px] sm:text-xs font-semibold transition-all whitespace-nowrap ${
-                      sonolusServer === 'untitled'
-                        ? 'bg-white/[0.15] shadow-xs'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    Untitled 社群創作
-                  </button>
+                <div className="ios-segmented shrink-0">
+                  {(
+                    [
+                      ['all', '全部'],
+                      ['sekai', '官方'],
+                      ['untitled', '自製'],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setSonolusServer(val)}
+                      className={`ios-segment-btn ${
+                        sonolusServer === val ? 'ios-segment-btn-active' : ''
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
               )}
 
@@ -4491,12 +4771,18 @@ function BeatStageApp() {
                 themeStyle={activeSkinConfig.themeStyle}
                 loading={loadingList}
                 loadingMore={loadingMore}
-                hasMore={engine === 'osu' ? osuHasMore : libraryPage + 1 < sonolusPageCount}
+                hasMore={
+                  engine === 'osu' || engine === 'taiko'
+                    ? osuHasMore
+                    : libraryPage + 1 < sonolusPageCount
+                }
                 onReachEnd={handleLoadMoreLibrary}
                 emptyText={
-                  engine === 'osu'
-                    ? '找不到符合條件的 osu! 譜面'
-                    : '找不到符合條件的世界企劃譜面'
+                  engine === 'taiko'
+                    ? '找不到符合條件的太鼓達人譜面'
+                    : engine === 'osu'
+                      ? '找不到符合條件的 osu! 譜面'
+                      : '找不到符合條件的世界企劃譜面'
                 }
                 previewingUrl={previewingUrl}
                 onTogglePreview={togglePreview}
@@ -4552,7 +4838,7 @@ function BeatStageApp() {
                 )}
 
                 {engine === 'sekai' &&
-                  sonolusServer === 'untitled' &&
+                  selectedSonolusGroup?.server === 'untitled' &&
                   selectedSonolusGroup?.variants &&
                   selectedSonolusGroup.variants.length > 1 && (
                     <div className="flex items-center gap-1.5 min-w-0">
@@ -4591,7 +4877,9 @@ function BeatStageApp() {
                     </div>
                   )}
 
-                {engine === 'osu' && selectedOsuGroup && selectedOsuGroup.variants.length > 1 && (
+                {(engine === 'osu' || engine === 'taiko') &&
+                  selectedOsuGroup &&
+                  selectedOsuGroup.variants.length > 1 && (
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1 shrink-0">
                       <Mic2 className="w-3 h-3" style={{ color: activeSkinUi.accentSecondary }} />
@@ -4656,7 +4944,7 @@ function BeatStageApp() {
                           </button>
                         );
                       })}
-                      {sonolusServer === 'untitled' && (
+                      {selectedSonolusGroup.server === 'untitled' && (
                         <button
                           type="button"
                           disabled={generatingUntitledKey === selectedSonolusGroup.groupKey}
@@ -4677,12 +4965,12 @@ function BeatStageApp() {
                       )}
                     </div>
                   </div>
-                ) : engine === 'osu' && selectedOsuSet ? (
+                ) : (engine === 'osu' || engine === 'taiko') && selectedOsuSet ? (
                   unpackingSet ? (
                     <div className="h-8 flex items-center gap-2 px-1 text-xs text-slate-400">
                       <Loader2
                         className="w-3.5 h-3.5 animate-spin shrink-0"
-                        style={{ color: activeSkinUi.accentSecondary }}
+                        style={{ color: engine === 'taiko' ? '#F87171' : activeSkinUi.accentSecondary }}
                       />
                       <span>正在載入譜面難度...</span>
                     </div>
@@ -4690,7 +4978,10 @@ function BeatStageApp() {
                     <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                       {unpackedDiffs.map((d, idx) => {
                         const isSel = idx === selectedUnpackedIdx;
-                        const diffTier = getOsuDiffTier(selectedOsuSet, d.version, clearRecords, history);
+                        const diffTier =
+                          engine === 'taiko'
+                            ? getTaikoDiffTier(selectedOsuSet, d.version, clearRecords, history)
+                            : getOsuDiffTier(selectedOsuSet, d.version, clearRecords, history);
                         return (
                           <button
                             key={d.filename}
@@ -4698,7 +4989,9 @@ function BeatStageApp() {
                             onClick={() => setSelectedUnpackedIdx(idx)}
                             className={`native-tap h-8 px-3 rounded-[10px] border shrink-0 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap max-w-[175px] ${
                               isSel
-                                ? 'bg-pink-500/20 border-pink-400/70 text-white'
+                                ? engine === 'taiko'
+                                  ? 'bg-red-500/25 border-red-400/80 text-white'
+                                  : 'bg-pink-500/20 border-pink-400/70 text-white'
                                 : 'bg-white/[0.045] border-white/[0.07] text-slate-400 hover:text-white'
                             }`}
                           >
@@ -4748,9 +5041,9 @@ function BeatStageApp() {
                   <button
                     type="button"
                     onClick={() => setSkinPickerOpen(true)}
-                    className="native-tap h-8 rounded-[10px] text-[11px] font-semibold border bg-white/[0.045] border-white/[0.07] text-slate-200 truncate px-2 whitespace-nowrap"
+                    className="native-tap h-8 rounded-[10px] text-[12px] font-medium bg-white/[0.07] text-[#E5E5EA] truncate px-2 whitespace-nowrap"
                   >
-                    皮膚：{activeSkinConfig.name.split(' ')[0]}
+                    外觀
                   </button>
                   {engine === 'sekai' ? (
                     <button
@@ -4761,7 +5054,7 @@ function BeatStageApp() {
                           sekaiNoteSpeed: m.sekaiNoteSpeed >= 11.5 ? 7.5 : m.sekaiNoteSpeed + 1,
                         }))
                       }
-                      className="native-tap h-8 rounded-[10px] text-[11px] font-mono-num font-semibold border bg-white/[0.045] border-white/[0.07] text-slate-200 whitespace-nowrap"
+                      className="native-tap h-8 rounded-[10px] text-[12px] font-mono-num font-medium bg-white/[0.07] text-[#E5E5EA] whitespace-nowrap"
                     >
                       流速 {mods.sekaiNoteSpeed.toFixed(1)}
                     </button>
@@ -4775,7 +5068,7 @@ function BeatStageApp() {
                             m.speedMultiplier === 1 ? 1.25 : m.speedMultiplier === 1.25 ? 0.75 : 1,
                         }))
                       }
-                      className="native-tap h-8 rounded-[10px] text-[11px] font-mono-num font-semibold border bg-white/[0.045] border-white/[0.07] text-slate-200 whitespace-nowrap"
+                      className="native-tap h-8 rounded-[10px] text-[12px] font-mono-num font-medium bg-white/[0.07] text-[#E5E5EA] whitespace-nowrap"
                     >
                       倍速 {mods.speedMultiplier}x
                     </button>
@@ -4792,20 +5085,18 @@ function BeatStageApp() {
                         style={{
                           backgroundColor: activeSkinUi.accentPrimary,
                           color: activeSkinUi.accentOnPrimary,
-                          borderRadius: activeSkinUi.radiusButton,
-                          boxShadow: `0 6px 20px ${activeSkinUi.cdGlowColor}`,
                         }}
-                        className="native-tap h-11 disabled:opacity-50 text-sm font-black flex items-center justify-center gap-2 whitespace-nowrap"
+                        className="native-tap h-11 rounded-[12px] disabled:opacity-45 text-[15px] font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
                       >
                         {launching ? (
                           <>
                             <Loader2 className="w-4 h-4 animate-spin" />
-                            載入譜面中...
+                            載入中
                           </>
                         ) : (
                           <>
                             <Play className="w-4 h-4 fill-current" />
-                            開始遊玩{selectedSonolus ? ` (${selectedSonolus.difficultyTag})` : ''}
+                            開始遊玩
                           </>
                         )}
                       </button>
@@ -4813,8 +5104,7 @@ function BeatStageApp() {
                         type="button"
                         disabled={launching || launchingEditor || !selectedSonolus}
                         onClick={() => void openEditorFromSonolus()}
-                        style={{ borderRadius: activeSkinUi.radiusButton }}
-                        className="native-tap h-11 px-3.5 bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+                        className="native-tap h-11 px-4 rounded-[12px] bg-white/[0.1] hover:bg-white/[0.16] disabled:opacity-45 text-white text-[13px] font-medium flex items-center justify-center gap-1.5 whitespace-nowrap"
                       >
                         {launchingEditor ? (
                           <Loader2 className="w-4 h-4 animate-spin" />
@@ -4836,22 +5126,20 @@ function BeatStageApp() {
                         }
                         onClick={() => void startOsuPlay()}
                         style={{
-                          backgroundColor: activeSkinUi.accentSecondary,
+                          backgroundColor: engine === 'taiko' ? '#FF453A' : activeSkinUi.accentSecondary,
                           color: '#FFFFFF',
-                          borderRadius: activeSkinUi.radiusButton,
-                          boxShadow: `0 6px 20px ${activeSkinUi.cdGlowColor}`,
                         }}
-                        className="native-tap h-11 disabled:opacity-50 text-sm font-black flex items-center justify-center gap-2 whitespace-nowrap"
+                        className="native-tap h-11 rounded-[12px] disabled:opacity-45 text-[15px] font-semibold flex items-center justify-center gap-2 whitespace-nowrap"
                       >
                         {launching ? (
                           <>
                             <Loader2 className="w-4 h-4 animate-spin" />
-                            載入譜面中...
+                            載入中
                           </>
                         ) : (
                           <>
                             <Play className="w-4 h-4 fill-current" />
-                            開始遊玩 osu!
+                            開始遊玩
                           </>
                         )}
                       </button>
@@ -4944,7 +5232,7 @@ function BeatStageApp() {
           borderColor: activeSkinUi.borderColor,
         }}
       >
-        <div className="grid grid-cols-6 h-13 items-center">
+        <div className="grid grid-cols-7 h-13 items-center">
           <button
             type="button"
             onClick={() => {
@@ -4960,8 +5248,8 @@ function BeatStageApp() {
               activeTab === 'library' && engine === 'sekai' ? '' : 'text-slate-400'
             }`}
           >
-            <Music className="w-[18px] h-[18px]" />
-            <span className="text-[10px] font-semibold mt-0.5">SEKAI</span>
+            <Music className="w-[17px] h-[17px]" />
+            <span className="text-[9px] font-semibold mt-0.5 whitespace-nowrap">SEKAI</span>
           </button>
           <button
             type="button"
@@ -4978,8 +5266,26 @@ function BeatStageApp() {
               activeTab === 'library' && engine === 'osu' ? '' : 'text-slate-400'
             }`}
           >
-            <Disc3 className="w-[18px] h-[18px]" />
-            <span className="text-[10px] font-semibold mt-0.5">osu!</span>
+            <Disc3 className="w-[17px] h-[17px]" />
+            <span className="text-[9px] font-semibold mt-0.5 whitespace-nowrap">osu!</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEngine('taiko');
+              setActiveTab('library');
+            }}
+            style={
+              activeTab === 'library' && engine === 'taiko'
+                ? { color: '#F87171' }
+                : undefined
+            }
+            className={`native-tap flex flex-col items-center justify-center h-full ${
+              activeTab === 'library' && engine === 'taiko' ? '' : 'text-slate-400'
+            }`}
+          >
+            <Drum className="w-[17px] h-[17px]" />
+            <span className="text-[9px] font-semibold mt-0.5 whitespace-nowrap">太鼓</span>
           </button>
           <button
             type="button"
@@ -4990,40 +5296,40 @@ function BeatStageApp() {
             }`}
           >
             <FolderOpen className="w-[18px] h-[18px]" />
-            <span className="text-[10px] font-semibold mt-0.5">匯入自製</span>
+            <span className="text-[10px] font-medium mt-0.5">本機</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('community')}
             style={activeTab === 'community' ? { color: activeSkinUi.accentPrimary } : undefined}
             className={`native-tap flex flex-col items-center justify-center h-full ${
-              activeTab === 'community' ? '' : 'text-slate-400'
+              activeTab === 'community' ? '' : 'text-[#8E8E93]'
             }`}
           >
             <Globe2 className="w-[18px] h-[18px]" />
-            <span className="text-[10px] font-semibold mt-0.5">社群譜</span>
+            <span className="text-[10px] font-medium mt-0.5">社群</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('history')}
             style={activeTab === 'history' ? { color: activeSkinUi.accentPrimary } : undefined}
             className={`native-tap flex flex-col items-center justify-center h-full ${
-              activeTab === 'history' ? '' : 'text-slate-400'
+              activeTab === 'history' ? '' : 'text-[#8E8E93]'
             }`}
           >
             <Trophy className="w-[18px] h-[18px]" />
-            <span className="text-[10px] font-semibold mt-0.5">紀錄</span>
+            <span className="text-[10px] font-medium mt-0.5">紀錄</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('settings')}
             style={activeTab === 'settings' ? { color: activeSkinUi.accentPrimary } : undefined}
             className={`native-tap flex flex-col items-center justify-center h-full ${
-              activeTab === 'settings' ? '' : 'text-slate-400'
+              activeTab === 'settings' ? '' : 'text-[#8E8E93]'
             }`}
           >
             <SlidersHorizontal className="w-[18px] h-[18px]" />
-            <span className="text-[10px] font-semibold mt-0.5">皮膚</span>
+            <span className="text-[10px] font-medium mt-0.5">設定</span>
           </button>
         </div>
       </nav>
@@ -5105,12 +5411,20 @@ function BeatStageApp() {
         onOpenWorkshop={openWorkshopFromTemplate}
         onGoToShop={() => setActiveTab('settings')}
       />
+
+      {showGlobalCalibrator && (
+        <OffsetCalibratorModal
+          currentOffsetMs={mods.audioOffsetMs}
+          onApplyOffset={(ms) => setMods((m) => ({ ...m, audioOffsetMs: ms }))}
+          onClose={() => setShowGlobalCalibrator(false)}
+        />
+      )}
     </div>
   );
 }
 
 interface DetailPanelProps {
-  engine: LibraryEngine;
+  engine: PlayEngine;
   selectedOsuGroup: OsuSongGroup | null;
   selectedOsuSet: OsuBeatmapSet | null;
   onSelectOsuVariant: (set: OsuBeatmapSet) => void;
@@ -5195,7 +5509,9 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
 }) => {
   const activeSkin = getSkinConfig(mods.skinId);
 
-  if (engine === 'osu') {
+  if (engine === 'osu' || engine === 'taiko') {
+    const isTaikoMode = engine === 'taiko';
+    const modeAccent = isTaikoMode ? '#EF4444' : skinUi.accentSecondary;
     if (!selectedOsuSet) {
       return (
         <div
@@ -5207,15 +5523,17 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
           }}
         >
           <img src={STAGE_BG} alt="Rhythm Stage" className="w-full h-56 object-cover opacity-50" />
-          <div className="p-6 text-center text-sm text-slate-400">
-            從左側滑動歌曲卡片即可展開難度、切換歌手、開打或製譜
+          <div className="p-6 text-center text-sm text-[#8E8E93]">
+            選擇歌曲開始遊玩
           </div>
         </div>
       );
     }
 
     const activeDiff = unpackedDiffs[selectedUnpackedIdx];
-    const osuSongDiamonds = getOsuDiamonds(selectedOsuSet, clearRecords, history);
+    const osuSongDiamonds = isTaikoMode
+      ? getTaikoDiamonds(selectedOsuSet, clearRecords, history)
+      : getOsuDiamonds(selectedOsuSet, clearRecords, history);
 
     return (
       <div
@@ -5242,9 +5560,9 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
             <div className="min-w-0">
               <div
                 className="text-xs compact-landscape:text-[11px] font-semibold"
-                style={{ color: skinUi.accentSecondary }}
+                style={{ color: modeAccent }}
               >
-                osu! Standard · {selectedOsuSet.creator}
+                {isTaikoMode ? '太鼓達人 osu!taiko' : 'osu! Standard'} · {selectedOsuSet.creator}
               </div>
               <div className="flex items-center gap-2 min-w-0">
                 <h2 className="font-display text-xl sm:text-2xl compact-landscape:text-base font-black tracking-tight text-white truncate">
@@ -5275,7 +5593,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
                   <Mic2 className="w-3.5 h-3.5" style={{ color: skinUi.accentSecondary }} />
-                  歌手 / 版本切換（共 {selectedOsuGroup.variants.length} 個版本）
+                  版本 · {selectedOsuGroup.variants.length}
                 </div>
                 <span className="text-[10px] text-slate-500 shrink-0">左右滑動選擇</span>
               </div>
@@ -5313,7 +5631,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
 
           <div className="space-y-2 compact-landscape:space-y-1">
             <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400">
-              選擇譜面難度
+              難度
             </div>
             {unpackingSet ? (
               <div className="py-5 compact-landscape:py-3 flex items-center justify-center gap-2 text-xs text-slate-400">
@@ -5324,7 +5642,9 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
               <div className="space-y-1.5 compact-landscape:space-y-1 pr-0.5">
                 {unpackedDiffs.map((d, idx) => {
                   const isSel = idx === selectedUnpackedIdx;
-                  const diffTier = getOsuDiffTier(selectedOsuSet, d.version, clearRecords, history);
+                  const diffTier = isTaikoMode
+                    ? getTaikoDiffTier(selectedOsuSet, d.version, clearRecords, history)
+                    : getOsuDiffTier(selectedOsuSet, d.version, clearRecords, history);
                   return (
                     <button
                       key={d.filename}
@@ -5333,7 +5653,9 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
                       style={{ borderRadius: skinUi.radiusButton }}
                       className={`native-tap w-full text-left px-3.5 py-2.5 compact-landscape:py-1.5 border flex items-center justify-between gap-2 ${
                         isSel
-                          ? 'bg-pink-500/18 border-pink-400/70 text-white'
+                          ? isTaikoMode
+                            ? 'bg-red-500/20 border-red-400/75 text-white'
+                            : 'bg-pink-500/18 border-pink-400/70 text-white'
                           : 'bg-white/[0.035] border-white/[0.07] text-slate-300 hover:bg-white/[0.08]'
                       }`}
                     >
@@ -5344,14 +5666,16 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
                         </span>
                       </span>
                       <span className="font-mono-num text-xs compact-landscape:text-[11px] text-slate-400 shrink-0">
-                        AR {d.ar} · CS {d.cs} · OD {d.od}
+                        {isTaikoMode
+                          ? `${d.mode === 1 ? '原生太鼓' : '標準轉製'} · OD ${d.od}`
+                          : `AR ${d.ar} · CS ${d.cs} · OD ${d.od}`}
                       </span>
                     </button>
                   );
                 })}
               </div>
             ) : (
-              <div className="text-xs text-slate-400 py-2">找不到可用的標準模式難度</div>
+              <div className="text-xs text-slate-400 py-2">找不到可用的譜面難度</div>
             )}
           </div>
         </div>
@@ -5369,15 +5693,15 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
                   : 'bg-white/[0.04] border-white/[0.07] text-slate-300'
               }`}
             >
-              自動演示 {mods.autoPlay ? '開' : '關'}
+              自動 {mods.autoPlay ? '開' : '關'}
             </button>
             <button
               type="button"
               onClick={onOpenSkinPicker}
               style={{ borderRadius: skinUi.radiusButton }}
-              className="native-tap h-10 compact-landscape:h-8 text-xs compact-landscape:text-[11px] font-semibold border bg-white/[0.04] border-white/[0.07] text-slate-200 truncate px-2 whitespace-nowrap"
+              className="native-tap h-10 compact-landscape:h-8 text-xs compact-landscape:text-[11px] font-medium bg-white/[0.07] text-[#E5E5EA] truncate px-2 whitespace-nowrap"
             >
-              皮膚：{activeSkin.name.split(' ')[0]}
+              外觀
             </button>
             <button
               type="button"
@@ -5407,10 +5731,12 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
               disabled={launching || launchingEditor || unpackingSet || !activeDiff}
               onClick={onStartOsu}
               style={{
-                backgroundColor: skinUi.accentSecondary,
+                backgroundColor: modeAccent,
                 color: '#FFFFFF',
                 borderRadius: skinUi.radiusButton,
-                boxShadow: `0 6px 20px ${skinUi.cdGlowColor}`,
+                boxShadow: isTaikoMode
+                  ? '0 6px 20px rgba(239, 68, 68, 0.34)'
+                  : `0 6px 20px ${skinUi.cdGlowColor}`,
               }}
               className="native-tap h-12 compact-landscape:h-10 disabled:opacity-50 font-black flex items-center justify-center gap-2 whitespace-nowrap"
             >
@@ -5422,7 +5748,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
               ) : (
                 <>
                   <Play className="w-4 h-4 fill-current" />
-                  開始遊玩 osu!
+                  開始遊玩
                 </>
               )}
             </button>
@@ -5431,14 +5757,14 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
               disabled={launching || launchingEditor || unpackingSet || !activeDiff}
               onClick={onEditOsu}
               style={{ borderRadius: skinUi.radiusButton }}
-              className="native-tap h-12 compact-landscape:h-10 px-4 bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+              className="native-tap h-12 compact-landscape:h-10 px-4 bg-white/[0.1] hover:bg-white/[0.16] disabled:opacity-45 text-white text-[13px] font-medium flex items-center justify-center gap-1.5 whitespace-nowrap"
             >
               {launchingEditor ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
                 <PenTool className="w-4 h-4" />
               )}
-              自製譜面
+              製譜
             </button>
           </div>
         </div>
@@ -5461,7 +5787,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
       >
         <img src={STAGE_BG} alt="SEKAI Stage" className="w-full h-56 object-cover opacity-50" />
         <div className="p-6 text-center text-sm text-slate-400">
-          從左側滑動歌曲卡片即可選擇難度、切換歌手或以此歌自製譜面
+          從左側選擇歌曲開始遊玩
         </div>
       </div>
     );
@@ -5534,7 +5860,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
                 <Mic2 className="w-3.5 h-3.5" style={{ color: skinUi.accentPrimary }} />
-                歌手 / 演唱版本切換（共 {activeSonolusVocals.length} 種音源）
+                版本 · {activeSonolusVocals.length}
               </div>
               <span className="text-[10px] text-slate-500 shrink-0">左右滑動選擇</span>
             </div>
@@ -5576,7 +5902,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
                 <Mic2 className="w-3.5 h-3.5" style={{ color: skinUi.accentPrimary }} />
-                歌手 / 譜師版本切換（共 {selectedSonolusGroup.variants.length} 個版本）
+                版本 · {selectedSonolusGroup.variants.length}
               </div>
               <span className="text-[10px] text-slate-500 shrink-0">左右滑動選擇</span>
             </div>
@@ -5616,7 +5942,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
         <div className="space-y-2 compact-landscape:space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <div className="text-xs compact-landscape:text-[11px] font-semibold text-slate-400">
-              選擇譜面難度（共 {activeSonolusLevels.length} 種）
+              難度
             </div>
             {onGenerateUntitledDiffs && (
               <button
@@ -5693,15 +6019,15 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
               mods.autoPlay ? '' : 'bg-white/[0.04] border-white/[0.07] text-slate-300'
             }`}
           >
-            自動演示 {mods.autoPlay ? '開' : '關'}
+            自動 {mods.autoPlay ? '開' : '關'}
           </button>
           <button
             type="button"
             onClick={onOpenSkinPicker}
             style={{ borderRadius: skinUi.radiusButton }}
-            className="native-tap h-10 compact-landscape:h-8 text-xs compact-landscape:text-[11px] font-semibold border bg-white/[0.04] border-white/[0.07] text-slate-200 truncate px-2 whitespace-nowrap"
+            className="native-tap h-10 compact-landscape:h-8 text-xs compact-landscape:text-[11px] font-medium bg-white/[0.07] text-[#E5E5EA] truncate px-2 whitespace-nowrap"
           >
-            皮膚：{activeSkin.name.split(' ')[0]}
+            外觀
           </button>
           <button
             type="button"
@@ -5745,7 +6071,7 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
             ) : (
               <>
                 <Play className="w-4 h-4 fill-current" />
-                開始世界企劃 ({activeLevel.difficultyTag})
+                開始遊玩
               </>
             )}
           </button>
@@ -5754,14 +6080,14 @@ const DetailPanel: React.FC<DetailPanelProps> = ({
             disabled={launching || launchingEditor}
             onClick={onEditSonolus}
             style={{ borderRadius: skinUi.radiusButton }}
-            className="native-tap h-12 compact-landscape:h-10 px-4 bg-white/[0.08] hover:bg-white/[0.14] disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap"
+            className="native-tap h-12 compact-landscape:h-10 px-4 bg-white/[0.1] hover:bg-white/[0.16] disabled:opacity-45 text-white text-[13px] font-medium flex items-center justify-center gap-1.5 whitespace-nowrap"
           >
             {launchingEditor ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
               <PenTool className="w-4 h-4" />
             )}
-            自製譜面
+            製譜
           </button>
         </div>
       </div>
@@ -5785,15 +6111,19 @@ const SettingToggle: React.FC<{
       role="switch"
       aria-checked={checked}
       onClick={() => onChange(!checked)}
-      className={`w-12 h-7 rounded-full transition-colors p-0.5 shrink-0 ${
-        checked ? 'bg-teal-500' : 'bg-white/15'
-      }`}
+      className="shrink-0 focus:outline-none"
     >
       <div
-        className={`w-6 h-6 rounded-full bg-white transition-transform ${
-          checked ? 'translate-x-5' : 'translate-x-0'
+        className={`w-[51px] h-[31px] rounded-full transition-colors p-[2px] ${
+          checked ? 'bg-[#34C759]' : 'bg-[#787880]/40'
         }`}
-      />
+      >
+        <div
+          className={`w-[27px] h-[27px] rounded-full bg-white shadow-sm transition-transform ${
+            checked ? 'translate-x-[20px]' : 'translate-x-0'
+          }`}
+        />
+      </div>
     </button>
   </div>
 );

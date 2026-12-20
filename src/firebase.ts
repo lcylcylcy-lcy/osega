@@ -24,7 +24,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import type { CommunityChartDoc, CustomSkinDoc } from './types/rhythm';
+import type { CommunityChartDoc, CustomSkinDoc, SkinTargetGame } from './types/rhythm';
 import { FREE_STARTER_SKIN_IDS } from './utils/skins';
 import { compressDataUrlForCloud } from './utils/skinCanvasHelpers';
 
@@ -429,28 +429,58 @@ export async function fetchCommunitySkins(maxCount = 40): Promise<CustomSkinDoc[
   }
 }
 
+function getOrCreateGuestCreatorId(): string {
+  const key = 'beatstage_guest_creator_id';
+  try {
+    const existing = localStorage.getItem(key);
+    if (existing && /^guest_[a-zA-Z0-9_-]{6,64}$/.test(existing)) {
+      return existing;
+    }
+    const next = `guest_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    localStorage.setItem(key, next);
+    return next;
+  } catch {
+    return `guest_${Date.now().toString(36)}`;
+  }
+}
+
 export async function publishCommunitySkin(skin: CustomSkinDoc): Promise<CustomSkinDoc> {
   const currentUser = auth.currentUser;
-  const uid = currentUser?.uid;
-  if (!uid) throw new Error('請先登入 Google 帳號才能上傳自製皮膚至商店');
-  if (currentUser.emailVerified === false) {
-    throw new Error('此帳號信箱尚未驗證，請使用已驗證的 Google 帳號登入後再上架');
-  }
+  const isSignedInVerified = Boolean(currentUser?.uid && currentUser.emailVerified !== false);
+  const authorId = isSignedInVerified ? currentUser!.uid : getOrCreateGuestCreatorId();
 
   let skinId = (skin.id || `skin_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
   const rawAuthorName = (skin.authorName || '').trim();
   const preferredName =
     rawAuthorName && rawAuthorName !== '我 (本地創作)'
       ? rawAuthorName
-      : currentUser.displayName || 'Player';
-  const authorName = preferredName.trim().slice(0, 60) || 'Player';
+      : isSignedInVerified
+        ? currentUser!.displayName || 'Player'
+        : '匿名創作者';
+  const authorName = preferredName.trim().slice(0, 60) || '匿名創作者';
 
-  const [tapAsset, critAsset, flickAsset, slideAsset, bgAsset] = await Promise.all([
+  const [
+    tapAsset,
+    critAsset,
+    flickAsset,
+    slideAsset,
+    bgAsset,
+    osuCircleAsset,
+    osuCursorAsset,
+    donAsset,
+    katAsset,
+    taikoBgAsset,
+  ] = await Promise.all([
     compressDataUrlForCloud(skin.assets.tap, 155000, false),
     compressDataUrlForCloud(skin.assets.critical, 155000, false),
     compressDataUrlForCloud(skin.assets.flick, 155000, false),
     compressDataUrlForCloud(skin.assets.slide, 155000, false),
     compressDataUrlForCloud(skin.assets.background, 155000, true),
+    compressDataUrlForCloud(skin.assets.osuCircle, 155000, false),
+    compressDataUrlForCloud(skin.assets.osuCursor, 155000, false),
+    compressDataUrlForCloud(skin.assets.don, 155000, false),
+    compressDataUrlForCloud(skin.assets.kat, 155000, false),
+    compressDataUrlForCloud(skin.assets.taikoBg, 155000, true),
   ]);
 
   const cleanAssets: CustomSkinDoc['assets'] = {};
@@ -459,6 +489,11 @@ export async function publishCommunitySkin(skin: CustomSkinDoc): Promise<CustomS
   if (flickAsset) cleanAssets.flick = flickAsset;
   if (slideAsset) cleanAssets.slide = slideAsset;
   if (bgAsset) cleanAssets.background = bgAsset;
+  if (osuCircleAsset) cleanAssets.osuCircle = osuCircleAsset;
+  if (osuCursorAsset) cleanAssets.osuCursor = osuCursorAsset;
+  if (donAsset) cleanAssets.don = donAsset;
+  if (katAsset) cleanAssets.kat = katAsset;
+  if (taikoBgAsset) cleanAssets.taikoBg = taikoBgAsset;
 
   const cleanSekai = {
     tapFill: String(skin.sekai.tapFill || '#14E6D3').slice(0, 64),
@@ -486,47 +521,71 @@ export async function publishCommunitySkin(skin: CustomSkinDoc): Promise<CustomS
     sliderTrack: String(skin.osu.sliderTrack || 'rgba(15, 23, 42, 0.92)').slice(0, 64),
   };
 
+  const targetGame: SkinTargetGame =
+    skin.targetGame === 'sekai' || skin.targetGame === 'osu' || skin.targetGame === 'taiko'
+      ? skin.targetGame
+      : 'all';
+
+  const cleanTaiko: Record<string, unknown> = {};
+  if (skin.taiko) {
+    for (const [k, v] of Object.entries(skin.taiko)) {
+      if (typeof v === 'string') cleanTaiko[k] = v.slice(0, 64);
+      else if (Array.isArray(v)) cleanTaiko[k] = v.slice(0, 12).map((item) => String(item).slice(0, 32));
+    }
+  }
+
   const baseFields = {
     name: skin.name.trim().slice(0, 60) || '自製皮膚',
     description: (skin.description || '').trim().slice(0, 240),
-    price: Math.max(0, Math.min(5000, Math.round(skin.price || 0))),
+    price: Math.max(0, Math.min(500, Math.round(skin.price || 0))),
+    targetGame,
     bgMode: skin.bgMode === 'custom' ? ('custom' as const) : ('follow_song' as const),
     assets: cleanAssets,
     sekai: cleanSekai,
     osu: cleanOsu,
+    ...(Object.keys(cleanTaiko).length > 0 ? { taiko: cleanTaiko } : {}),
     isPublic: true,
   };
 
   try {
-    await ensureCreatorProfile(uid, authorName);
-    let skinRef = doc(db, 'community_skins', skinId);
-    const existingSnap = await getDoc(skinRef);
+    if (isSignedInVerified) {
+      await ensureCreatorProfile(currentUser!.uid, authorName);
+    }
 
-    if (existingSnap.exists()) {
-      const existingData = existingSnap.data() as Partial<CustomSkinDoc>;
-      if (existingData.authorId === uid) {
-        await updateDoc(skinRef, {
-          ...baseFields,
-          updatedAt: serverTimestamp(),
-        });
-        return {
-          id: skinId,
-          authorId: uid,
-          authorName: existingData.authorName || authorName,
-          themeStyle: 'custom',
-          purchasesCount: existingData.purchasesCount || 0,
-          ...baseFields,
-          createdAt: existingData.createdAt || Date.now(),
-          updatedAt: Date.now(),
-        };
+    let skinRef = doc(db, 'community_skins', skinId);
+    if (isSignedInVerified) {
+      const existingSnap = await getDoc(skinRef);
+      if (existingSnap.exists()) {
+        const existingData = existingSnap.data() as Partial<CustomSkinDoc>;
+        if (existingData.authorId === currentUser!.uid) {
+          await updateDoc(skinRef, {
+            ...baseFields,
+            updatedAt: serverTimestamp(),
+          });
+          return {
+            id: skinId,
+            authorId,
+            authorName: existingData.authorName || authorName,
+            themeStyle: 'custom',
+            purchasesCount: existingData.purchasesCount || 0,
+            ...baseFields,
+            taiko: skin.taiko,
+            createdAt: existingData.createdAt || Date.now(),
+            updatedAt: Date.now(),
+          };
+        }
+        skinId = `skin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        skinRef = doc(db, 'community_skins', skinId);
       }
-      skinId = `skin_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    } else {
+      // Guest uploads always use a fresh unique ID to satisfy immutable create-only rule
+      skinId = `skin_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       skinRef = doc(db, 'community_skins', skinId);
     }
 
     const createPayload = {
       id: skinId,
-      authorId: uid,
+      authorId,
       authorName,
       themeStyle: 'custom' as const,
       purchasesCount: 0,
@@ -537,6 +596,7 @@ export async function publishCommunitySkin(skin: CustomSkinDoc): Promise<CustomS
     await setDoc(skinRef, createPayload);
     return {
       ...createPayload,
+      taiko: skin.taiko,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };

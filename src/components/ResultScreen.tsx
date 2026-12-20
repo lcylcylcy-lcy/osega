@@ -19,6 +19,7 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
   onBack,
 }) => {
   const isSekai = result.engine === 'sekai';
+  const isTaiko = result.engine === 'taiko';
   const clearTier = computeClearTier(result);
   const clearText = tierLabel(clearTier);
 
@@ -26,9 +27,11 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
     result.grade === 'SS' || result.grade === 'S'
       ? 'text-amber-300'
       : result.grade === 'A'
-        ? isSekai
-          ? 'text-teal-300'
-          : 'text-pink-400'
+        ? isTaiko
+          ? 'text-red-400'
+          : isSekai
+            ? 'text-teal-300'
+            : 'text-pink-400'
         : result.grade === 'B'
           ? 'text-sky-300'
           : 'text-slate-300';
@@ -36,8 +39,12 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
   const bgGradient = skinUi?.bgGradient || '#080A10';
   const cardBg = skinUi?.surfaceElevated || '#111521';
   const borderColor = skinUi?.borderColor || 'rgba(255,255,255,0.1)';
-  const accentPrimary = skinUi?.accentPrimary || (isSekai ? '#14B8A6' : '#EC4899');
-  const accentOnPrimary = skinUi?.accentOnPrimary || (isSekai ? '#042F2E' : '#FFFFFF');
+  const accentPrimary = isTaiko
+    ? '#EF4444'
+    : skinUi?.accentPrimary || (isSekai ? '#14B8A6' : '#EC4899');
+  const accentOnPrimary = isTaiko
+    ? '#FFFFFF'
+    : skinUi?.accentOnPrimary || (isSekai ? '#042F2E' : '#FFFFFF');
   const cardRadius = skinUi?.radiusCard || '24px';
   const btnRadius = skinUi?.radiusButton || '12px';
 
@@ -71,7 +78,7 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
           <div className="absolute bottom-2.5 left-3.5 right-3.5 sm:bottom-4 sm:left-5 sm:right-5 flex items-end justify-between gap-3">
             <div className="min-w-0">
               <p className="text-[11px] sm:text-xs text-slate-300 truncate">
-                {isSekai ? '世界企劃 SEKAI' : 'osu! 標準模式'} · {result.difficulty}
+                {isTaiko ? '太鼓達人 Taiko' : isSekai ? '世界企劃 SEKAI' : 'osu! 標準模式'} · {result.difficulty}
               </p>
               <div className="flex items-center gap-1.5 sm:gap-2 mt-0.5 min-w-0">
                 <h2 className="font-display text-base sm:text-2xl compact-landscape:text-sm font-bold text-white truncate">
@@ -125,7 +132,14 @@ export const ResultScreen: React.FC<ResultScreenProps> = ({
           </div>
 
           {/* Judgement breakdown */}
-          {isSekai ? (
+          {isTaiko ? (
+            <div className="grid grid-cols-4 gap-1.5 sm:gap-2 text-center">
+              <StatCell label="良" value={result.perfect} color="text-amber-300" />
+              <StatCell label="可" value={result.great} color="text-slate-100" />
+              <StatCell label="連打" value={result.good} color="text-orange-300" />
+              <StatCell label="不可" value={result.miss} color="text-rose-400" />
+            </div>
+          ) : isSekai ? (
             <div className="grid grid-cols-5 gap-1.5 sm:gap-2 text-center">
               <StatCell
                 label="PERFECT"

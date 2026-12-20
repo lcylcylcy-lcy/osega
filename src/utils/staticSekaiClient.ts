@@ -1,6 +1,6 @@
 import type { SonolusLevelItem, SonolusVocalOption } from '../types/rhythm';
 
-export type SekaiSortMode = 'newest' | 'level_desc' | 'level_asc';
+export type SekaiSortMode = 'newest' | 'oldest' | 'level_desc' | 'level_asc';
 
 interface MasterMusic {
   id: number;
@@ -359,7 +359,8 @@ async function loadSekaiMasterDb(): Promise<CachedMasterDb> {
 export async function searchStaticSekaiLibrary(
   query: string,
   page = 0,
-  sortMode: SekaiSortMode = 'newest'
+  sortMode: SekaiSortMode = 'newest',
+  pageSize = STATIC_SEKAI_PAGE_SIZE
 ): Promise<{ items: SonolusLevelItem[]; pageCount: number }> {
   const db = await loadSekaiMasterDb();
   const qRaw = query.trim().toLowerCase();
@@ -418,13 +419,17 @@ export async function searchStaticSekaiLibrary(
     if (sortMode === 'level_asc' && a.entry.maxLevel !== b.entry.maxLevel) {
       return a.entry.maxLevel - b.entry.maxLevel;
     }
+    if (sortMode === 'oldest') {
+      return a.entry.music.id - b.entry.music.id;
+    }
     return b.entry.music.id - a.entry.music.id;
   });
 
-  const pageCount = Math.max(0, Math.ceil(scored.length / STATIC_SEKAI_PAGE_SIZE));
+  const safePageSize = Math.max(1, pageSize);
+  const pageCount = Math.max(0, Math.ceil(scored.length / safePageSize));
   const safePage = Math.max(0, page);
-  const start = safePage * STATIC_SEKAI_PAGE_SIZE;
-  const slice = scored.slice(start, start + STATIC_SEKAI_PAGE_SIZE);
+  const start = safePage * safePageSize;
+  const slice = scored.slice(start, start + safePageSize);
   const results: SonolusLevelItem[] = [];
 
   for (const { entry } of slice) {

@@ -6,6 +6,11 @@ export interface LoadedSkinImages {
   flick: HTMLImageElement | null;
   slide: HTMLImageElement | null;
   background: HTMLImageElement | null;
+  osuCircle: HTMLImageElement | null;
+  osuCursor: HTMLImageElement | null;
+  don: HTMLImageElement | null;
+  kat: HTMLImageElement | null;
+  taikoBg: HTMLImageElement | null;
 }
 
 const imageCache = new Map<string, HTMLImageElement>();
@@ -43,6 +48,11 @@ export function resolveLoadedSkinImages(
     flick: loadCachedImage(assets?.flick, onAnyLoad),
     slide: loadCachedImage(assets?.slide, onAnyLoad),
     background: loadCachedImage(assets?.background, onAnyLoad),
+    osuCircle: loadCachedImage(assets?.osuCircle, onAnyLoad),
+    osuCursor: loadCachedImage(assets?.osuCursor, onAnyLoad),
+    don: loadCachedImage(assets?.don, onAnyLoad),
+    kat: loadCachedImage(assets?.kat, onAnyLoad),
+    taikoBg: loadCachedImage(assets?.taikoBg, onAnyLoad),
   };
 }
 
@@ -362,6 +372,32 @@ export function renderAmbientThemeAtmosphere(
     bgTint.addColorStop(1, 'rgba(76, 5, 25, 0.22)');
     ctx.fillStyle = bgTint;
     ctx.fillRect(0, 0, w, h);
+  } else if (theme === 'matsuri') {
+    const bgTint = ctx.createLinearGradient(0, 0, 0, h);
+    bgTint.addColorStop(0, 'rgba(124, 24, 18, 0.22)');
+    bgTint.addColorStop(1, 'rgba(42, 10, 8, 0.20)');
+    ctx.fillStyle = bgTint;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.save();
+    for (const p of particles) {
+      p.x = (p.x + Math.sin(p.rot * 1.2) * 0.015 * dt + 1) % 1;
+      p.y -= p.vy * 0.68 * dt;
+      p.rot += p.vRot * dt;
+      if (p.y < -0.05) {
+        p.y = 1.05;
+        p.x = Math.random();
+      }
+      const px = p.x * w;
+      const py = p.y * h;
+      const r = (2.6 + p.size * 3.0) * dpr;
+      ctx.globalAlpha = p.alpha * 0.72;
+      ctx.fillStyle = p.hueIdx === 0 ? '#FEF08A' : p.hueIdx === 1 ? '#FB923C' : '#F87171';
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   } else if (theme === 'crimson') {
     const bgTint = ctx.createLinearGradient(0, 0, w, h);
     bgTint.addColorStop(0, 'rgba(127, 29, 29, 0.20)');
