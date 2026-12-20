@@ -563,11 +563,6 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       s.lastDeltaTime = songMs;
     }
 
-    if (s.combo > 0 && s.combo % 100 === 0) {
-      s.milestoneText = `${s.combo} COMBO!`;
-      s.milestoneTime = songMs;
-    }
-
     s.maxCombo = Math.max(s.maxCombo, s.combo);
 
     if (label === 'MISS') {
@@ -2097,36 +2092,6 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
           ctx.font = `700 ${Math.round(11 * dpr)}px "JetBrains Mono", monospace`;
           ctx.fillText(statsRef.current.lastJudgeTiming, 0, -22 * dpr);
         }
-        ctx.restore();
-      }
-
-      // Combo Milestone / Cut-in Banner (like "技能發動" position in screenshot)
-      if (statsRef.current.milestoneText && songMs - statsRef.current.milestoneTime < 1300) {
-        const mAge = (songMs - statsRef.current.milestoneTime) / 1300;
-        const alpha = mAge < 0.15 ? mAge / 0.15 : mAge > 0.75 ? (1 - mAge) / 0.25 : 1;
-        ctx.save();
-        ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-        const bw = Math.min(w * 0.56, 230 * dpr);
-        const bh = 34 * dpr;
-        const bx = cx - bw / 2;
-        const by = Math.max(
-          topY + 42 * dpr,
-          judgeY - (isCompactLandscape ? 98 : 125) * dpr
-        );
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
-        roundRect(ctx, bx, by, bw, bh, 8 * dpr);
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(103, 232, 249, 0.82)';
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-
-        ctx.fillStyle = '#7DD3FC';
-        ctx.font = `700 ${Math.round(11 * dpr)}px "Outfit", sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.fillText('FEVER COMBO', cx, by + 13 * dpr);
-        ctx.fillStyle = '#FFFFFF';
-        ctx.font = `800 ${Math.round(13 * dpr)}px "Outfit", sans-serif`;
-        ctx.fillText(statsRef.current.milestoneText, cx, by + 27 * dpr);
         ctx.restore();
       }
 
