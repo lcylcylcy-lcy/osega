@@ -373,10 +373,12 @@ export function parseOsuBeatmap(osuText: string): ParsedOsuBeatmap {
         const slideStart = time + s * durationPerSlide;
         const reverse = s % 2 === 1;
         for (let t = tickInterval; t < durationPerSlide - 15; t += tickInterval) {
+          const tickTime = slideStart + t;
+          if (ticks.length > 0 && Math.abs(tickTime - ticks[ticks.length - 1].time) < 5) continue;
           const frac = t / durationPerSlide;
           const pos = pointOnPolyline(curvePoints, reverse ? 1 - frac : frac);
           ticks.push({
-            time: slideStart + t,
+            time: tickTime,
             x: pos.x,
             y: pos.y,
           });
@@ -432,8 +434,27 @@ export function parseOsuBeatmap(osuText: string): ParsedOsuBeatmap {
     }
   }
 
-  hitObjects.sort((a, b) => a.time - b.time);
-  const lastEnd = hitObjects.length > 0 ? Math.max(...hitObjects.map((o) => o.endTime)) : 0;
+  hitObjects.sort((a, b) => a.time - b.time || a.id - b.id);
+
+  // Deduplicate identical stacked hit objects from merged/corrupt .osu files
+  const cleanedObjects: OsuHitObject[] = [];
+  for (const obj of hitObjects) {
+    let isDup = false;
+    for (let i = cleanedObjects.length - 1; i >= 0; i--) {
+      const prev = cleanedObjects[i];
+      if (obj.time - prev.time > 2) break;
+      if (prev.type === obj.type && Math.hypot(prev.x - obj.x, prev.y - obj.y) < 4) {
+        isDup = true;
+        break;
+      }
+    }
+    if (!isDup) {
+      cleanedObjects.push({ ...obj, id: cleanedObjects.length });
+    }
+  }
+
+  const lastEnd =
+    cleanedObjects.length > 0 ? Math.max(...cleanedObjects.map((o) => o.endTime)) : 0;
 
   return {
     title,
@@ -451,7 +472,7 @@ export function parseOsuBeatmap(osuText: string): ParsedOsuBeatmap {
     sliderTickRate,
     comboColors: activeColors,
     timingPoints,
-    hitObjects,
+    hitObjects: cleanedObjects,
     durationMs: lastEnd + 2500,
   };
 }

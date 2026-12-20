@@ -40,6 +40,29 @@ function mapArchetypeToKind(arch: string): {
 } | null {
   const a = arch.toLowerCase();
 
+  if (
+    a.includes('effect') ||
+    a.includes('particle') ||
+    a.includes('sfx') ||
+    a.includes('sound') ||
+    a.includes('skill') ||
+    a.includes('fever') ||
+    a.includes('stage') ||
+    a.includes('initialization') ||
+    a.includes('inputmanager') ||
+    a.includes('simline') ||
+    a.includes('connector') ||
+    a.includes('bpm') ||
+    a.includes('timescale') ||
+    a.includes('judgment') ||
+    a.includes('judgement') ||
+    a.includes('slot') ||
+    a.includes('glow') ||
+    a.includes('barline')
+  ) {
+    return null;
+  }
+
   if (a.includes('damage')) {
     return { kind: 'damage', critical: false };
   }
@@ -227,9 +250,14 @@ export function parseSonolusLevelData(rawData: SonolusLevelData): ParsedSekaiCha
     attachTailRef?: string;
   }> = [];
 
-  // Build connector lookup first so attached ticks can resolve either Note or Connector refs
+  // Build entity & connector lookup maps once (avoids O(N^2) scans and guarantees unique IDs)
+  const entityByName = new Map<string, SonolusEntity>();
   const connectorEntityByRef = new Map<string, SonolusEntity>();
+  const usedNoteIds = new Set<string>();
   entities.forEach((e, idx) => {
+    if (e.name && !entityByName.has(e.name)) {
+      entityByName.set(e.name, e);
+    }
     if (e.archetype === 'Connector' || e.archetype.includes('SlideConnector')) {
       if (e.name) connectorEntityByRef.set(e.name, e);
       connectorEntityByRef.set(String(idx), e);
@@ -257,7 +285,14 @@ export function parseSonolusLevelData(rawData: SonolusLevelData): ParsedSekaiCha
       Boolean(attachHeadRef && attachTailRef);
 
     const timeMs = beatToMs(beat);
-    const id = e.name || `idx_${idx}`;
+    const baseId = e.name || `idx_${idx}`;
+    let id = baseId;
+    if (usedNoteIds.has(id)) {
+      let suffix = 1;
+      while (usedNoteIds.has(`${baseId}_${suffix}`)) suffix++;
+      id = `${baseId}_${suffix}`;
+    }
+    usedNoteIds.add(id);
 
     const note: SekaiNote = {
       id,
@@ -336,8 +371,8 @@ export function parseSonolusLevelData(rawData: SonolusLevelData): ParsedSekaiCha
       const segHeadEntry = segHeadRef ? noteByRef.get(segHeadRef) : headEntry;
       if (!headEntry || !tailEntry) continue;
 
-      const headArch = (entities.find((x) => x.name === headRef)?.archetype || '').toLowerCase();
-      const tailArch = (entities.find((x) => x.name === tailRef)?.archetype || '').toLowerCase();
+      const headArch = (entityByName.get(headRef)?.archetype || '').toLowerCase();
+      const tailArch = (entityByName.get(tailRef)?.archetype || '').toLowerCase();
       const isFakeConn =
         headArch.includes('fake') ||
         tailArch.includes('fake') ||
@@ -355,7 +390,7 @@ export function parseSonolusLevelData(rawData: SonolusLevelData): ParsedSekaiCha
           !getRef(e, 'activeTail') &&
           segmentKind >= 3);
 
-      connectors.push({
+      const conn: SekaiConnector = {
         headId: headEntry.note.id,
         tailId: tailEntry.note.id,
         headTimeMs: headEntry.note.timeMs,
@@ -367,22 +402,153 @@ export function parseSonolusLevelData(rawData: SonolusLevelData): ParsedSekaiCha
         ease: mapEase(headEntry.easeVal),
         critical: isCrit,
         isGuide,
-      });
+      };
+      if (conn.tailTimeMs - conn.headTimeMs >= 2 && conn.headId !== conn.tailId) {
+        connectors.push(conn);
+      }
     }
   }
 
-  // Filter out pure hidden anchors from active playable notes, keep visible notes
-  const playableNotes = notes
-    .filter((n) => !n.isHidden)
-    .sort((a, b) => a.timeMs - b.timeMs);
+  const dedupedConnectors = deduplicateSekaiConnectors(connectors);
+
+  // Filter out pure hidden anchors and deduplicate stacked identical notes
+  const playableNotes = deduplicateSekaiNotes(notes.filter((n) => !n.isHidden));
 
   // 4. Compute SimLines (simultaneous notes within 2ms)
+  const simLines = buildSekaiSimLines(playableNotes);
+
+  const maxTime = playableNotes.length > 0 ? playableNotes[playableNotes.length - 1].timeMs : 0;
+
+  return {
+    bgmOffsetMs,
+    notes: playableNotes,
+    connectors: dedupedConnectors,
+    simLines,
+    durationMs: maxTime + 2500,
+    bpm: bpmChanges[0].bpm,
+  };
+}
+
+function getSekaiNotePriority(kind: SekaiNoteKind): number {
+  switch (kind) {
+    case 'critical_slide_end_flick':
+      return 100;
+    case 'slide_end_flick':
+      return 95;
+    case 'critical_slide_start':
+    case 'critical_slide_end':
+      return 90;
+    case 'slide_start':
+    case 'slide_end':
+      return 85;
+    case 'critical_flick':
+      return 80;
+    case 'flick':
+      return 75;
+    case 'critical_trace':
+      return 70;
+    case 'trace':
+      return 65;
+    case 'critical_slide_tick':
+      return 60;
+    case 'slide_tick':
+      return 55;
+    case 'critical_tap':
+      return 50;
+    case 'tap':
+      return 40;
+    case 'damage':
+      return 30;
+    default:
+      return 10;
+  }
+}
+
+export function deduplicateSekaiNotes(rawNotes: SekaiNote[]): SekaiNote[] {
+  const sorted = rawNotes
+    .filter((n) => Number.isFinite(n.timeMs) && Number.isFinite(n.lane))
+    .slice()
+    .sort((a, b) => a.timeMs - b.timeMs || getSekaiNotePriority(b.kind) - getSekaiNotePriority(a.kind));
+
+  const out: SekaiNote[] = [];
+  const usedIds = new Set<string>();
+
+  for (const note of sorted) {
+    let dupIdx = -1;
+    for (let i = out.length - 1; i >= 0; i--) {
+      const prev = out[i];
+      if (note.timeMs - prev.timeMs > 2.5) break;
+      const laneClose = Math.abs(note.lane - prev.lane) <= 0.12;
+      const sizeClose = Math.abs(note.size - prev.size) <= 0.25;
+      const sameKindGroup =
+        note.kind === prev.kind ||
+        prev.kind.includes('slide_start') ||
+        prev.kind.includes('slide_end') ||
+        note.kind.includes('slide_start') ||
+        note.kind.includes('slide_end') ||
+        note.kind === 'tap' ||
+        prev.kind === 'tap';
+      if (laneClose && (sizeClose || sameKindGroup)) {
+        dupIdx = i;
+        break;
+      }
+    }
+
+    if (dupIdx >= 0) {
+      if (getSekaiNotePriority(note.kind) > getSekaiNotePriority(out[dupIdx].kind)) {
+        out[dupIdx] = { ...note, id: out[dupIdx].id };
+      }
+      continue;
+    }
+
+    let id = note.id;
+    if (!id || usedIds.has(id)) {
+      const base = id || 'note';
+      let suffix = 1;
+      while (usedIds.has(`${base}_${suffix}`)) suffix++;
+      id = `${base}_${suffix}`;
+    }
+    usedIds.add(id);
+    out.push(id === note.id ? note : { ...note, id });
+  }
+
+  return out;
+}
+
+export function deduplicateSekaiConnectors(rawConnectors: SekaiConnector[]): SekaiConnector[] {
+  const seen = new Set<string>();
+  const out: SekaiConnector[] = [];
+  for (const c of rawConnectors) {
+    if (
+      !Number.isFinite(c.headTimeMs) ||
+      !Number.isFinite(c.tailTimeMs) ||
+      c.tailTimeMs - c.headTimeMs < 2
+    ) {
+      continue;
+    }
+    const key = [
+      Math.round(c.headTimeMs),
+      Math.round(c.tailTimeMs),
+      Math.round(c.headLane * 10),
+      Math.round(c.headSize * 10),
+      Math.round(c.tailLane * 10),
+      Math.round(c.tailSize * 10),
+      c.isGuide ? 1 : 0,
+    ].join('_');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(c);
+  }
+  return out;
+}
+
+export function buildSekaiSimLines(notes: SekaiNote[]): SekaiSimLine[] {
   const simLines: SekaiSimLine[] = [];
-  for (let i = 0; i < playableNotes.length; i++) {
-    const group: SekaiNote[] = [playableNotes[i]];
+  for (let i = 0; i < notes.length; i++) {
+    const group: SekaiNote[] = [notes[i]];
     let j = i + 1;
-    while (j < playableNotes.length && Math.abs(playableNotes[j].timeMs - playableNotes[i].timeMs) <= 2) {
-      group.push(playableNotes[j]);
+    while (j < notes.length && Math.abs(notes[j].timeMs - notes[i].timeMs) <= 2) {
+      group.push(notes[j]);
       j++;
     }
     if (group.length >= 2) {
@@ -390,7 +556,7 @@ export function parseSonolusLevelData(rawData: SonolusLevelData): ParsedSekaiCha
       const maxRight = Math.max(...group.map((n) => n.lane));
       if (maxRight - minLeft > 0.2) {
         simLines.push({
-          timeMs: playableNotes[i].timeMs,
+          timeMs: notes[i].timeMs,
           leftEdge: minLeft,
           rightEdge: maxRight,
         });
@@ -398,17 +564,7 @@ export function parseSonolusLevelData(rawData: SonolusLevelData): ParsedSekaiCha
       i = j - 1;
     }
   }
-
-  const maxTime = playableNotes.length > 0 ? playableNotes[playableNotes.length - 1].timeMs : 0;
-
-  return {
-    bgmOffsetMs,
-    notes: playableNotes,
-    connectors,
-    simLines,
-    durationMs: maxTime + 2500,
-    bpm: bpmChanges[0].bpm,
-  };
+  return simLines;
 }
 
 // Support local and official .sus (Sliding Universal Score) files for Project Sekai
@@ -425,6 +581,7 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
     channel: string;
     data: string;
   }
+  const seenEventKeys = new Set<string>();
   const events: RawSusEvent[] = [];
   const measureBpmSteps = new Map<number, { frac: number; key: string }[]>();
   const measureBeats = new Map<number, number>();
@@ -482,10 +639,15 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
       continue;
     }
 
+    const lane = parseInt(laneChar, 36) || 0;
+    const evKey = `${measure}_${type}_${lane}_${channel}_${data}`;
+    if (seenEventKeys.has(evKey)) continue;
+    seenEventKeys.add(evKey);
+
     events.push({
       measure,
       type,
-      lane: parseInt(laneChar, 36) || 0,
+      lane,
       channel,
       data,
     });
@@ -648,17 +810,25 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
     slideChannels.set(chanKey, list);
   }
 
-  const findMatchingType1Overlay = (pt: SlidePoint): SusType1Token | undefined => {
+  const findMatchingType1Overlays = (pt: SlidePoint): SusType1Token[] => {
+    const matched: SusType1Token[] = [];
+    const seen = new Set<string>();
     const exact = tapOverlay.get(pt.key);
     if (exact) {
-      return { key: pt.key, timeMs: pt.timeMs, lane: pt.lane, size: pt.size, kind: exact.kind };
+      matched.push({ key: pt.key, timeMs: pt.timeMs, lane: pt.lane, size: pt.size, kind: exact.kind });
+      seen.add(pt.key);
     }
     for (const tok of type1TokensByTime) {
-      if (Math.abs(tok.timeMs - pt.timeMs) <= 2.5 && Math.abs(tok.lane - pt.lane) <= 0.1) {
-        return tok;
+      if (
+        !seen.has(tok.key) &&
+        Math.abs(tok.timeMs - pt.timeMs) <= 2.5 &&
+        Math.abs(tok.lane - pt.lane) <= 0.12
+      ) {
+        matched.push(tok);
+        seen.add(tok.key);
       }
     }
-    return undefined;
+    return matched;
   };
 
   // Build slides and connectors per channel.
@@ -676,16 +846,16 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
     let activeChain: { pt: SlidePoint; id: string; critical: boolean }[] = [];
 
     for (const pt of pts) {
-      const overlay = findMatchingType1Overlay(pt);
-      const isCrit = overlay?.kind === 2 || overlay?.kind === 6;
+      const overlays = findMatchingType1Overlays(pt);
+      const isCrit = overlays.some((o) => o.kind === 2 || o.kind === 6);
       const flickDir = flickMap.get(pt.key);
       const hasFlick = flickDir !== undefined;
-      const isTrace = overlay?.kind === 5 || overlay?.kind === 6;
+      const isTrace = overlays.some((o) => o.kind === 5 || o.kind === 6);
 
-      // Consume type=1 mirror anchors placed by SUS exporters on playable slide vertices (including nType=5 curve points!)
+      // Consume ALL type=1 mirror anchors placed by SUS exporters on playable slide vertices
       if (!pt.isGuide && (pt.nType !== 5 || (!hasFlick && !isTrace))) {
         consumedKeys.add(pt.key);
-        if (overlay) consumedKeys.add(overlay.key);
+        for (const o of overlays) consumedKeys.add(o.key);
       }
 
       if (pt.nType === 1) {
@@ -846,8 +1016,14 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
       const flickDir = flickMap.get(k);
       const hasFlick = flickDir !== undefined;
 
-      // Skip stray non-flick/non-trace type=1 overlay markers duplicated onto active slides
-      if (!hasFlick && !isTrace && overlapsPlayableSlideAt(timeMs, centerLane, size)) {
+      // Skip stray type=1 overlay markers duplicated onto active slides or slide endpoints
+      const overlapsVertex = playableSlideVertices.some(
+        (pt) =>
+          (pt.nType === 1 || pt.nType === 2) &&
+          Math.abs(pt.timeMs - timeMs) <= 2.5 &&
+          Math.abs(pt.lane - centerLane) <= 0.15
+      );
+      if (overlapsVertex || (!hasFlick && !isTrace && overlapsPlayableSlideAt(timeMs, centerLane, size))) {
         continue;
       }
 
@@ -873,37 +1049,15 @@ export function parseSusChart(susText: string, extraOffsetSec = 0): ParsedSekaiC
     }
   }
 
-  notes.sort((a, b) => a.timeMs - b.timeMs);
-
-  // Compute SimLines (simultaneous visible notes within 2ms)
-  const simLines: SekaiSimLine[] = [];
-  for (let i = 0; i < notes.length; i++) {
-    const group: SekaiNote[] = [notes[i]];
-    let j = i + 1;
-    while (j < notes.length && Math.abs(notes[j].timeMs - notes[i].timeMs) <= 2) {
-      group.push(notes[j]);
-      j++;
-    }
-    if (group.length >= 2) {
-      const minLeft = Math.min(...group.map((n) => n.lane));
-      const maxRight = Math.max(...group.map((n) => n.lane));
-      if (maxRight - minLeft > 0.2) {
-        simLines.push({
-          timeMs: notes[i].timeMs,
-          leftEdge: minLeft,
-          rightEdge: maxRight,
-        });
-      }
-      i = j - 1;
-    }
-  }
-
-  const maxTime = notes.length > 0 ? notes[notes.length - 1].timeMs : 0;
+  const dedupedNotes = deduplicateSekaiNotes(notes);
+  const dedupedConnectors = deduplicateSekaiConnectors(connectors);
+  const simLines = buildSekaiSimLines(dedupedNotes);
+  const maxTime = dedupedNotes.length > 0 ? dedupedNotes[dedupedNotes.length - 1].timeMs : 0;
 
   return {
     bgmOffsetMs: Math.max(0, initialOffsetMs),
-    notes,
-    connectors,
+    notes: dedupedNotes,
+    connectors: dedupedConnectors,
     simLines,
     durationMs: maxTime + 2500,
     bpm: baseBpm,

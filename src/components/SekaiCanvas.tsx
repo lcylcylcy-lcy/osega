@@ -10,6 +10,11 @@ import { rhythmAudio } from '../utils/soundFx';
 import { useFullscreen } from '../hooks/useFullscreen';
 import { getSkinConfig, getSkinUiTheme } from '../utils/skins';
 import {
+  buildSekaiSimLines,
+  deduplicateSekaiConnectors,
+  deduplicateSekaiNotes,
+} from '../utils/sonolusParser';
+import {
   renderBurstsAndParticles,
   spawnHitEffect,
   type CanvasParticle,
@@ -71,9 +76,24 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const orderedNotes = React.useMemo(
-    () => [...chart.notes].sort((a, b) => a.timeMs - b.timeMs),
+    () => deduplicateSekaiNotes(chart.notes),
     [chart.notes]
   );
+  const dedupedConnectors = React.useMemo(
+    () => deduplicateSekaiConnectors(chart.connectors),
+    [chart.connectors]
+  );
+  const dedupedSimLines = React.useMemo(
+    () => (chart.simLines?.length ? buildSekaiSimLines(orderedNotes) : []),
+    [chart.simLines, orderedNotes]
+  );
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const [paused, setPaused] = useState(false);
   const [resumeCountdown, setResumeCountdown] = useState<number | null>(null);
   const [needsAudioUnlock, setNeedsAudioUnlock] = useState(false);
@@ -173,9 +193,17 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
 
   useEffect(() => {
     customSkinImgsRef.current = resolveLoadedSkinImages(skin.assets, () => {
+      if (!isMountedRef.current) return;
       customSkinImgsRef.current = resolveLoadedSkinImages(skin.assets);
     });
-  }, [skin]);
+  }, [
+    skin.id,
+    skin.assets?.tap,
+    skin.assets?.critical,
+    skin.assets?.flick,
+    skin.assets?.slide,
+    skin.assets?.background,
+  ]);
 
   useEffect(() => {
     rhythmAudio.soundPack = mods.soundPack;
@@ -261,6 +289,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
         .resume()
         .then(() => {
           if (
+            isMountedRef.current &&
             ctx.state === 'running' &&
             !pausedRef.current &&
             !finishedRef.current &&
@@ -877,7 +906,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
         finishGame(true);
         return;
       }
-      if (!mods.noFail && !mods.autoPlay && statsRef.current.hp <= 0 && !finishedRef.current) {
+      if (!activeMods.noFail && !activeMods.autoPlay && statsRef.current.hp <= 0 && !finishedRef.current) {
         finishGame(false);
         return;
       }
@@ -903,7 +932,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
           if (note.timeMs > songMs + 160) break;
           if (judgedNotesRef.current.has(note.id)) continue;
 
-          if (mods.autoPlay) {
+          if (activeMods.autoPlay) {
             if (songMs >= note.timeMs) {
               if (note.kind !== 'damage') {
                 applyJudgement(note, 'PERFECT', songMs, 0);
@@ -949,7 +978,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
               }
             }
             if (!touched && pointersRef.current.size > 0) {
-              for (const conn of chart.connectors) {
+              for (const conn of dedupedConnectors) {
                 if (conn.isGuide) continue;
                 if (songMs < conn.headTimeMs - 20 || songMs > conn.tailTimeMs + 20) continue;
                 const span = Math.max(1, conn.tailTimeMs - conn.headTimeMs);
@@ -1300,7 +1329,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
         litSubColor[subIdx] = skin.sekai.tapFill;
       }
       // Highlight receptor sub-zones smoothly under actively held slides
-      for (const conn of chart.connectors) {
+      for (const conn of dedupedConnectors) {
         if (conn.isGuide || songMs < conn.headTimeMs || songMs > conn.tailTimeMs) continue;
         const headLane = mods.mirror ? -conn.headLane : conn.headLane;
         const tailLane = mods.mirror ? -conn.tailLane : conn.tailLane;
@@ -1597,7 +1626,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       ctx.stroke();
 
       // === 4. SLIDE CONNECTORS (Smooth luminous milky ribbons with active hold feedback!) ===
-      for (const conn of chart.connectors) {
+      for (const conn of dedupedConnectors) {
         if (conn.tailTimeMs < songMs - 100 || conn.headTimeMs > songMs + approachMs) {
           continue;
         }
@@ -1721,7 +1750,7 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       }
 
       // === 5. SIMULTANEOUS LINES ===
-      for (const sim of chart.simLines) {
+      for (const sim of dedupedSimLines) {
         const dt = sim.timeMs - songMs;
         if (dt > approachMs) break;
         if (dt < -60) continue;
@@ -2168,7 +2197,13 @@ export const SekaiCanvas: React.FC<SekaiCanvasProps> = ({
       void ctx
         .resume()
         .then(() => {
-          if (ctx.state === 'running' && !pausedRef.current && !finishedRef.current) {
+          if (
+            isMountedRef.current &&
+            ctx.state === 'running' &&
+            !pausedRef.current &&
+            !finishedRef.current &&
+            !audioScheduledRef.current
+          ) {
             schedulePlaybackFrom(pauseRawMsRef.current);
             setNeedsAudioUnlock(false);
           }

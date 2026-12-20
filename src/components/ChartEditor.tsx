@@ -32,6 +32,11 @@ import {
   analyzeAudioAndGenerateChart,
   type AutoChartDifficulty,
 } from '../utils/autoChartGenerator';
+import {
+  buildSekaiSimLines,
+  deduplicateSekaiConnectors,
+  deduplicateSekaiNotes,
+} from '../utils/sonolusParser';
 
 interface ChartEditorProps {
   song: EditorSongSource;
@@ -108,6 +113,8 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const isMountedRef = useRef(true);
+  const playTokenRef = useRef(0);
   const startCtxTimeRef = useRef(0);
   const isPlayingRef = useRef(false);
   const currentMsRef = useRef(0);
@@ -133,6 +140,14 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   const durationMs = Math.max(5000, Math.round(audioBuffer.duration * 1000));
   const skin = getSkinConfig(mods.skinId);
   const editorUi = skinUi || getSkinUiTheme(skin);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      playTokenRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     if (!song.coverUrl) {
@@ -197,6 +212,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
   }, [showPublish, playbackRate, durationMs]);
 
   const stopAudio = () => {
+    playTokenRef.current += 1;
     if (sourceRef.current) {
       try {
         sourceRef.current.stop();
@@ -212,10 +228,12 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
 
   const startPlayback = (fromMs: number) => {
     stopAudio();
+    const myToken = ++playTokenRef.current;
     const ctx = rhythmAudio.ensureContext();
     if (!rhythmAudio.bgmGain) return;
     const clamped = Math.max(0, Math.min(durationMs - 100, fromMs));
     const launch = () => {
+      if (!isMountedRef.current || myToken !== playTokenRef.current) return;
       const src = ctx.createBufferSource();
       src.buffer = audioBuffer;
       src.playbackRate.value = playbackRate;
@@ -230,9 +248,12 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     if (ctx.state === 'running') {
       launch();
     } else {
-      void ctx.resume().then(() => {
-        if (ctx.state === 'running') launch();
-      }).catch(() => {});
+      void ctx
+        .resume()
+        .then(() => {
+          if (ctx.state === 'running') launch();
+        })
+        .catch(() => {});
     }
   };
 
@@ -312,6 +333,10 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
       };
 
       if (brush === 'slide') {
+        const dup = notesRef.current.some(
+          (n) => Math.abs(n.timeMs - tMs) <= 2 && Math.abs(n.lane - lane) < 0.1
+        );
+        if (dup) return;
         const headId = `ed_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         const headNote: CompactChartNote = {
           id: headId,
@@ -320,7 +345,12 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           size: noteWidth,
           kind: 'slide_start',
         };
-        setNotes((prev) => [...prev, headNote].sort((a, b) => a.timeMs - b.timeMs));
+        setNotes((prev) => {
+          if (prev.some((n) => Math.abs(n.timeMs - tMs) <= 2 && Math.abs(n.lane - lane) < 0.1)) {
+            return prev;
+          }
+          return [...prev, headNote].sort((a, b) => a.timeMs - b.timeMs);
+        });
         rhythmAudio.playSekaiTap(false);
         flashSubs(lane, noteWidth, performance.now());
         activeSlidesRef.current.set(e.pointerId, {
@@ -333,6 +363,10 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           flickConverted: false,
         });
       } else {
+        const dup = notesRef.current.some(
+          (n) => Math.abs(n.timeMs - tMs) <= 2 && Math.abs(n.lane - lane) < 0.1
+        );
+        if (dup) return;
         const noteId = `ed_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         const kind: CompactChartNote['kind'] =
           brush === 'critical_tap'
@@ -350,7 +384,12 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
           kind,
           flickDirection: 0,
         };
-        setNotes((prev) => [...prev, newNote].sort((a, b) => a.timeMs - b.timeMs));
+        setNotes((prev) => {
+          if (prev.some((n) => Math.abs(n.timeMs - tMs) <= 2 && Math.abs(n.lane - lane) < 0.1)) {
+            return prev;
+          }
+          return [...prev, newNote].sort((a, b) => a.timeMs - b.timeMs);
+        });
         flashSubs(lane, noteWidth, performance.now());
 
         if (kind === 'flick') rhythmAudio.playSekaiFlick(false);
@@ -389,7 +428,18 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
         size: 1,
         kind: 'tap',
       };
-      setNotes((prev) => [...prev, newNote].sort((a, b) => a.timeMs - b.timeMs));
+      setNotes((prev) => {
+        if (
+          prev.some(
+            (n) =>
+              Math.abs(n.timeMs - tMs) <= 2 &&
+              Math.hypot(n.lane - osuX, (n.y ?? 192) - osuY) < 12
+          )
+        ) {
+          return prev;
+        }
+        return [...prev, newNote].sort((a, b) => a.timeMs - b.timeMs);
+      });
       rhythmAudio.playOsuHit(0);
     }
   };
@@ -809,11 +859,8 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
     stopAudio();
     if (notes.length === 0) return;
     if (engine === 'sekai') {
-      const parsed: ParsedSekaiChart = {
-        bgmOffsetMs: 0,
-        bpm,
-        durationMs,
-        notes: notes.map((n) => ({
+      const dedupedNotes = deduplicateSekaiNotes(
+        notes.map((n) => ({
           id: n.id,
           timeMs: n.timeMs,
           beat: (n.timeMs / 60000) * bpm,
@@ -828,15 +875,38 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
             n.kind === 'critical_slide_end' ||
             n.kind === 'slide_end_flick' ||
             n.kind === 'critical_slide_end_flick',
-        })),
-        connectors: connectors.map((c) => ({
+        }))
+      );
+      const dedupedConnectors = deduplicateSekaiConnectors(
+        connectors.map((c) => ({
           ...c,
-          ease: 'linear',
-        })),
-        simLines: [],
+          ease: 'linear' as const,
+        }))
+      );
+      const parsed: ParsedSekaiChart = {
+        bgmOffsetMs: 0,
+        bpm,
+        durationMs,
+        notes: dedupedNotes,
+        connectors: dedupedConnectors,
+        simLines: buildSekaiSimLines(dedupedNotes),
       };
       onPlayTestSekai(parsed, title, artist, diffLabel);
     } else {
+      const sorted = [...notes].sort((a, b) => a.timeMs - b.timeMs);
+      const dedupedOsu: CompactChartNote[] = [];
+      for (const n of sorted) {
+        if (
+          dedupedOsu.some(
+            (p) =>
+              Math.abs(p.timeMs - n.timeMs) <= 2 &&
+              Math.hypot(p.lane - n.lane, (p.y ?? 192) - (n.y ?? 192)) < 4
+          )
+        ) {
+          continue;
+        }
+        dedupedOsu.push(n);
+      }
       const parsed: ParsedOsuBeatmap = {
         title,
         artist,
@@ -853,7 +923,7 @@ export const ChartEditor: React.FC<ChartEditorProps> = ({
         sliderTickRate: 1,
         comboColors: skin.osu.comboColors,
         timingPoints: [{ time: 0, beatLength: 60000 / bpm, meter: 4, uninherited: true, svMultiplier: 1 }],
-        hitObjects: notes.map((n, idx) => ({
+        hitObjects: dedupedOsu.map((n, idx) => ({
           id: idx,
           x: n.lane,
           y: n.y ?? 192,

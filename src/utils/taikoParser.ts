@@ -206,19 +206,38 @@ export function parseTaikoBeatmap(osuText: string): ParsedTaikoBeatmap {
 
   notes.sort((a, b) => a.timeMs - b.timeMs || a.id - b.id);
 
-  // Deduplicate ultra-close same-timestamp notes for clean arcade readability
+  // Deduplicate ultra-close same-timestamp notes (including drumroll/balloon overlaps)
+  const isRollOrBalloon = (k: TaikoNoteKind) =>
+    k === 'drumroll' || k === 'big_drumroll' || k === 'balloon';
+  const notePriority = (n: TaikoNote) => {
+    if (n.kind === 'balloon') return 4;
+    if (n.kind === 'big_drumroll') return 3;
+    if (n.kind === 'drumroll') return 2;
+    if (n.kind.startsWith('big_')) return 1;
+    return 0;
+  };
   const cleaned: TaikoNote[] = [];
   for (const n of notes) {
     const prev = cleaned[cleaned.length - 1];
-    if (prev && Math.abs(n.timeMs - prev.timeMs) < 12 && prev.kind !== 'drumroll' && prev.kind !== 'big_drumroll') {
-      // Prefer big note or kat if overlapping
-      if (n.kind.startsWith('big_') && !prev.kind.startsWith('big_')) {
+    if (prev && Math.abs(n.timeMs - prev.timeMs) < 12) {
+      const pPrev = notePriority(prev);
+      const pCurr = notePriority(n);
+      if (
+        pCurr > pPrev ||
+        (isRollOrBalloon(prev.kind) &&
+          isRollOrBalloon(n.kind) &&
+          pCurr === pPrev &&
+          n.endTimeMs > prev.endTimeMs)
+      ) {
         cleaned[cleaned.length - 1] = n;
       }
       continue;
     }
     cleaned.push(n);
   }
+  cleaned.forEach((n, idx) => {
+    n.id = idx;
+  });
 
   const lastEnd = cleaned.length > 0 ? Math.max(...cleaned.map((n) => n.endTimeMs)) : 0;
 

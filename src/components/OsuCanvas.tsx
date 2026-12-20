@@ -84,6 +84,36 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
       if (fsTimerRef.current) window.clearTimeout(fsTimerRef.current);
     };
   }, []);
+  const orderedHitObjects = React.useMemo(() => {
+    const sorted = beatmap.hitObjects
+      .slice()
+      .sort((a, b) => a.time - b.time || a.id - b.id);
+    const out: OsuHitObject[] = [];
+    const usedIds = new Set<number>();
+    for (const obj of sorted) {
+      let isDup = false;
+      for (let i = out.length - 1; i >= 0; i--) {
+        const prev = out[i];
+        if (obj.time - prev.time > 2) break;
+        if (prev.type === obj.type && Math.hypot(prev.x - obj.x, prev.y - obj.y) < 4) {
+          isDup = true;
+          break;
+        }
+      }
+      if (isDup) continue;
+      const safeId = usedIds.has(obj.id) ? out.length + 100000 : obj.id;
+      usedIds.add(safeId);
+      out.push(safeId === obj.id ? obj : { ...obj, id: safeId });
+    }
+    return out;
+  }, [beatmap.hitObjects]);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const pausedRef = useRef(false);
   const resumeCountdownRef = useRef<number | null>(null);
   const resumeTimerRef = useRef<number | null>(null);
@@ -152,9 +182,15 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
 
   useEffect(() => {
     customSkinImgsRef.current = resolveLoadedSkinImages(skin.assets, () => {
+      if (!isMountedRef.current) return;
       customSkinImgsRef.current = resolveLoadedSkinImages(skin.assets);
     });
-  }, [skin]);
+  }, [
+    skin.id,
+    skin.assets?.osuCircle,
+    skin.assets?.osuCursor,
+    skin.assets?.background,
+  ]);
 
   useEffect(() => {
     rhythmAudio.soundPack = mods.soundPack;
@@ -227,6 +263,7 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
         .resume()
         .then(() => {
           if (
+            isMountedRef.current &&
             ctx.state === 'running' &&
             !pausedRef.current &&
             !finishedRef.current &&
@@ -290,7 +327,7 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
   const resetAndStart = () => {
     clearResumeCountdown();
     stopAudio();
-    const firstObjMs = beatmap.hitObjects.length > 0 ? beatmap.hitObjects[0].time : 0;
+    const firstObjMs = orderedHitObjects.length > 0 ? orderedHitObjects[0].time : 0;
     const startRawMs = Math.min(0, firstObjMs) - 1500;
     statsRef.current = {
       score: 0,
@@ -408,8 +445,8 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
     let bestDt = Infinity;
     let bestDistSq = Infinity;
 
-    for (let i = scanCursorRef.current; i < beatmap.hitObjects.length; i++) {
-      const obj = beatmap.hitObjects[i];
+    for (let i = scanCursorRef.current; i < orderedHitObjects.length; i++) {
+      const obj = orderedHitObjects[i];
       const state = objStatesRef.current.get(obj.id);
       if (state?.judged || state?.hitTime !== undefined) continue;
       if (obj.type === 'spinner') continue;
@@ -634,33 +671,33 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
         finishGame(true);
         return;
       }
-      if (!mods.noFail && !mods.autoPlay && statsRef.current.hp <= 0 && !finishedRef.current) {
+      if (!activeMods.noFail && !activeMods.autoPlay && statsRef.current.hp <= 0 && !finishedRef.current) {
         finishGame(false);
         return;
       }
 
       // Advance scan cursor past finished objects
       while (
-        scanCursorRef.current < beatmap.hitObjects.length &&
-        (objStatesRef.current.get(beatmap.hitObjects[scanCursorRef.current].id)?.judged ||
-          beatmap.hitObjects[scanCursorRef.current].endTime + 300 < songMs)
+        scanCursorRef.current < orderedHitObjects.length &&
+        (objStatesRef.current.get(orderedHitObjects[scanCursorRef.current].id)?.judged ||
+          orderedHitObjects[scanCursorRef.current].endTime + 300 < songMs)
       ) {
         scanCursorRef.current++;
       }
 
       if (!pausedRef.current) {
-        if (!mods.autoPlay) {
+        if (!activeMods.autoPlay) {
           statsRef.current.hp = Math.max(0, statsRef.current.hp - 0.018 * frameScale);
         }
 
-        for (let i = scanCursorRef.current; i < beatmap.hitObjects.length; i++) {
-          const obj = beatmap.hitObjects[i];
+        for (let i = scanCursorRef.current; i < orderedHitObjects.length; i++) {
+          const obj = orderedHitObjects[i];
           if (obj.time - preempt > songMs) break;
           let state = objStatesRef.current.get(obj.id);
           if (state?.judged) continue;
           const objColor = activeColors[obj.comboColorIndex % activeColors.length];
 
-          if (mods.autoPlay) {
+          if (activeMods.autoPlay) {
             if (obj.type === 'circle' && songMs >= obj.time) {
               objStatesRef.current.set(obj.id, { judged: true, hitTime: obj.time });
               statsRef.current.c300++;
@@ -1009,8 +1046,8 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
       ctx2d.strokeRect(0, 0, 512, 384);
 
       const visibleObjs: OsuHitObject[] = [];
-      for (let i = scanCursorRef.current; i < beatmap.hitObjects.length; i++) {
-        const obj = beatmap.hitObjects[i];
+      for (let i = scanCursorRef.current; i < orderedHitObjects.length; i++) {
+        const obj = orderedHitObjects[i];
         const st = objStatesRef.current.get(obj.id);
         if (st?.judged) continue;
         if (obj.time - preempt > songMs) break;
@@ -1329,7 +1366,13 @@ export const OsuCanvas: React.FC<OsuCanvasProps> = ({
       void ctx
         .resume()
         .then(() => {
-          if (ctx.state === 'running' && !pausedRef.current && !finishedRef.current) {
+          if (
+            isMountedRef.current &&
+            ctx.state === 'running' &&
+            !pausedRef.current &&
+            !finishedRef.current &&
+            !audioScheduledRef.current
+          ) {
             schedulePlaybackFrom(pauseRawMsRef.current);
             setNeedsAudioUnlock(false);
           }

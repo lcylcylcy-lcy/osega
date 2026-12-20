@@ -132,15 +132,29 @@ export const TaikoCanvas: React.FC<TaikoCanvasProps> = ({
   taikoThemeRef.current = taikoTheme;
   const resolvedSkinRef = useRef(resolvedSkin);
   resolvedSkinRef.current = resolvedSkin;
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const customImgsRef = useRef(resolveLoadedSkinImages(resolvedSkin.assets));
   useEffect(() => {
     customImgsRef.current = resolveLoadedSkinImages(resolvedSkin.assets, () => {
+      if (!isMountedRef.current) return;
       customImgsRef.current = resolveLoadedSkinImages(resolvedSkin.assets);
       stageCacheRef.current = null;
     });
     stageCacheRef.current = null;
     drumCacheRef.current = null;
-  }, [resolvedSkin]);
+  }, [
+    resolvedSkin.id,
+    resolvedSkin.assets?.don,
+    resolvedSkin.assets?.kat,
+    resolvedSkin.assets?.taikoBg,
+    resolvedSkin.assets?.background,
+  ]);
 
   const [paused, setPaused] = useState(false);
   const [showCalibrator, setShowCalibrator] = useState(false);
@@ -311,7 +325,7 @@ export const TaikoCanvas: React.FC<TaikoCanvasProps> = ({
   }, []);
 
   const getCurrentSongMs = useCallback((): number => {
-    return getRawSongMs() + modsRef.current.audioOffsetMs;
+    return getRawSongMs() - modsRef.current.audioOffsetMs;
   }, [getRawSongMs]);
 
   const schedulePlaybackFrom = useCallback(
@@ -2638,7 +2652,13 @@ export const TaikoCanvas: React.FC<TaikoCanvasProps> = ({
       void ctx
         .resume()
         .then(() => {
-          if (ctx.state === 'running' && !pausedRef.current && !finishedRef.current) {
+          if (
+            isMountedRef.current &&
+            ctx.state === 'running' &&
+            !pausedRef.current &&
+            !finishedRef.current &&
+            !audioScheduledRef.current
+          ) {
             schedulePlaybackFrom(pauseRawMsRef.current);
             setNeedsAudioUnlock(false);
           }

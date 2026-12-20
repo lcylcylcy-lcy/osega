@@ -62,8 +62,9 @@ export const OffsetCalibratorModal: React.FC<OffsetCalibratorModalProps> = ({
       const sorted = [...deltas].sort((a, b) => a - b);
       const trimmed = sorted.length >= 5 ? sorted.slice(1, sorted.length - 1) : sorted;
       const meanDelta = trimmed.reduce((sum, v) => sum + v, 0) / trimmed.length;
-      // If user taps late (+meanDelta ms), song clock needs negative offset to align judgement center
-      const offset = Math.max(-200, Math.min(200, Math.round(-meanDelta)));
+      // All engines compute songMs = liveRawMs - audioOffsetMs:
+      // if user taps late (+meanDelta ms), positive offset delays judgement center to align.
+      const offset = Math.max(-200, Math.min(200, Math.round(meanDelta)));
       setRecommendedOffset(offset);
       setPhase('done');
     },
